@@ -16,3 +16,34 @@
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
 
 .panel-notice{margin-top:16px;text-align:left}
+
+/* 0.3 authenticated player card */
+.signed-in-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 25px 22px 22px;
+  border: 1px solid rgba(205, 164, 86, .38);
+  background: linear-gradient(145deg, rgba(36, 29, 20, .88), rgba(12, 13, 14, .94));
+  text-align: center;
+  box-shadow: inset 0 0 36px rgba(190, 145, 61, .07), 0 18px 50px rgba(0,0,0,.22);
+}
+.signed-in-emblem {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 12px;
+  border: 1px solid rgba(220, 180, 101, .6);
+  border-radius: 50%;
+  color: #e2bd77;
+  background: radial-gradient(circle, rgba(190, 145, 61, .2), rgba(10, 10, 10, .8));
+}
+.signed-in-kicker { margin: 0 0 7px; color: #d5b477; font-size: 9px; letter-spacing: .24em; }
+.signed-in-card h3 { margin: 0; color: #f4e8d1; font-family: Georgia, serif; font-size: 24px; font-weight: 500; }
+.signed-in-id { margin: 8px 0 17px; color: #b8a68a; font-size: 11px; letter-spacing: .08em; }
+.signed-in-status { display: flex; align-items: center; gap: 7px; color: #b7c7a4; font-size: 9px; letter-spacing: .13em; }
+.signed-in-logout { width: 100%; margin-top: 20px; }
+
+.identity-link-label{margin:18px 0 9px;color:#a89572;font-size:8px;font-weight:800;letter-spacing:1.3px}.identity-link-actions{display:flex;width:100%;gap:9px}.identity-link-actions button{flex:1;min-height:36px;border:1px solid rgba(201,166,107,.38);background:rgba(201,166,107,.08);color:#dfc18b;font-size:9px;font-weight:800;letter-spacing:.4px}.identity-link-actions button:hover:not(:disabled){background:rgba(201,166,107,.17);border-color:rgba(224,193,138,.72)}.identity-link-actions button:disabled{opacity:.55;cursor:wait}

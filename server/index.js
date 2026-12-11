@@ -1,0 +1,437 @@
+import 'dotenv/config'
+import express from 'express'
+import helmet from 'helmet'
+import rateLimit from 'express-rate-limit'
+import bcrypt from 'bcryptjs'
+import pg from 'pg'
+import { createHash, randomBytes } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { initializeApp, cert, getApps } from 'firebase-admin/app'
+import { getAuth } from 'firebase-admin/auth'
+
+const { Pool } = pg
+const app = express()
+const port = Number(process.env.PORT || 3000)
+const isProduction = process.env.NODE_ENV === 'production'
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const distPath = path.resolve(__dirname, '../dist')
+
+if (!process.env.DATABASE_URL) {
+  console.error('DATABASE_URL is required. Configure a PostgreSQL database before starting PUNNA.')
+  process.exit(1)
+}
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: false } : undefined,
+  max: 10,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
+})
+
+app.set('trust proxy', 1)
+app.disable('x-powered-by')
+app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false, crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' } }))
+app.use(express.json({ limit: '20kb' }))
+
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 12, standardHeaders: 'draft-7', legacyHeaders: false, message: { message: 'Quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.' } })
+const otpLimiter = rateLimit({ windowMs: 60 * 60 * 1000, max: 4, standardHeaders: 'draft-7', legacyHeaders: false, message: { message: 'Anh đã yêu cầu quá nhiều mã xác minh. Hãy thử lại sau.' } })
+
+const hash = (value) => createHash('sha256').update(value).digest('hex')
+const normalizeUsername = (value) => String(value || '').trim().toLowerCase()
+const normalizePhone = (value) => String(value || '').replace(/[\s()-]/g, '')
+const validUsername = (value) => /^[a-zA-Z0-9_]{3,24}$/.test(value)
+const validPhone = (value) => /^\+[1-9]\d{7,14}$/.test(value)
+const publicUser = (row) => ({
+  id: row.id,
+  username: row.username,
+  displayName: row.display_name || row.username,
+  phoneVerified: Boolean(row.phone_verified),
+  accountType: row.firebase_uid ? 'social' : 'punna',
+  createdAt: row.created_at,
+})
+
+async function migrate() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS punna_users (
+      id BIGSERIAL PRIMARY KEY,
+      username VARCHAR(24) NOT NULL UNIQUE,
+      phone VARCHAR(16) UNIQUE,
+      phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
+      password_hash TEXT,
+      firebase_uid TEXT UNIQUE,
+      display_name VARCHAR(100),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS punna_pending_registrations (
+      id BIGSERIAL PRIMARY KEY,
+      username VARCHAR(24) NOT NULL,
+      phone VARCHAR(16) NOT NULL,
+      password_hash TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS punna_pending_phone_idx ON punna_pending_registrations(phone);
+    CREATE TABLE IF NOT EXISTS punna_password_resets (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
+      phone VARCHAR(16) NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS punna_sessions (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
+      token_hash CHAR(64) NOT NULL UNIQUE,
+      expires_at TIMESTAMPTZ NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS punna_sessions_expiry_idx ON punna_sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS punna_social_identities (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
+      provider VARCHAR(16) NOT NULL CHECK (provider IN ('google', 'facebook')),
+      provider_uid TEXT NOT NULL,
+      email TEXT,
+      linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(provider, provider_uid),
+      UNIQUE(user_id, provider)
+    );
+  `)
+  await pool.query('DELETE FROM punna_pending_registrations WHERE expires_at < NOW()')
+  await pool.query('DELETE FROM punna_password_resets WHERE expires_at < NOW()')
+  await pool.query('DELETE FROM punna_sessions WHERE expires_at < NOW()')
+}
+
+async function createSession(userId, res) {
+  const token = randomBytes(32).toString('base64url')
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+  await pool.query('INSERT INTO punna_sessions(user_id, token_hash, expires_at) VALUES($1, $2, $3)', [userId, hash(token), expiresAt])
+  res.cookie('punna_session', token, {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'lax',
+    path: '/',
+    expires: expiresAt,
+  })
+}
+
+async function requireSession(req, res, next) {
+  try {
+    const token = req.cookies?.punna_session || readCookie(req.headers.cookie, 'punna_session')
+    if (!token) return res.status(401).json({ message: 'Anh chưa đăng nhập.' })
+    const result = await pool.query(
+      `SELECT u.* FROM punna_sessions s JOIN punna_users u ON u.id = s.user_id
+       WHERE s.token_hash = $1 AND s.expires_at > NOW() LIMIT 1`, [hash(token)],
+    )
+    if (!result.rowCount) return res.status(401).json({ message: 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.' })
+    req.user = result.rows[0]
+    next()
+  } catch (error) {
+    next(error)
+  }
+}
+
+function readCookie(header = '', name) {
+  const item = header.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name}=`))
+  return item ? decodeURIComponent(item.slice(name.length + 1)) : null
+}
+
+async function sendSmsVerification(phone) {
+  const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_VERIFY_SERVICE_SID } = process.env
+  if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_VERIFY_SERVICE_SID) {
+    const error = new Error('Dịch vụ SMS chưa được cấu hình. Quản trị viên cần thêm thông tin Twilio Verify trên máy chủ.')
+    error.status = 503
+    throw error
+  }
+  const url = `https://verify.twilio.com/v2/Services/${TWILIO_VERIFY_SERVICE_SID}/Verifications`
+  const body = new URLSearchParams({ To: phone, Channel: 'sms' })
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`).toString('base64')}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const error = new Error(data.message || 'Nhà cung cấp SMS không thể gửi mã xác minh.')
+    error.status = 502
+    throw error
+  }
+}
+
+async function checkSmsVerification(phone, code) {
+  const { TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_VERIFY_SERVICE_SID } = process.env
+  if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN || !TWILIO_VERIFY_SERVICE_SID) {
+    const error = new Error('Dịch vụ SMS chưa được cấu hình trên máy chủ.')
+    error.status = 503
+    throw error
+  }
+  const url = `https://verify.twilio.com/v2/Services/${TWILIO_VERIFY_SERVICE_SID}/VerificationCheck`
+  const body = new URLSearchParams({ To: phone, Code: code })
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${TWILIO_ACCOUNT_SID}:${TWILIO_AUTH_TOKEN}`).toString('base64')}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const error = new Error(data.message || 'Không thể xác minh mã OTP.')
+    error.status = 502
+    throw error
+  }
+  return data.status === 'approved'
+}
+
+function firebaseAdminAuth() {
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    const error = new Error('Đăng nhập Google/Facebook chưa được cấu hình trên máy chủ Firebase Admin.')
+    error.status = 503
+    throw error
+  }
+  if (!getApps().length) {
+    let serviceAccount
+    try { serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) }
+    catch { throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON không phải JSON hợp lệ.') }
+    initializeApp({ credential: cert(serviceAccount) })
+  }
+  return getAuth()
+}
+
+app.get('/api/health', async (_req, res) => {
+  try {
+    await pool.query('SELECT 1')
+    res.json({ status: 'ok', service: 'punna-auth', database: 'connected' })
+  } catch {
+    res.status(503).json({ status: 'error', database: 'unavailable' })
+  }
+})
+
+app.post('/api/auth/punna/register/request-otp', authLimiter, otpLimiter, async (req, res, next) => {
+  try {
+    const username = normalizeUsername(req.body?.username)
+    const phone = normalizePhone(req.body?.phone)
+    const password = String(req.body?.password || '')
+    if (!validUsername(username)) return res.status(400).json({ message: 'PUNNA ID chỉ gồm 3–24 ký tự chữ, số hoặc dấu gạch dưới.' })
+    if (!validPhone(phone)) return res.status(400).json({ message: 'Số điện thoại cần ở định dạng quốc tế, ví dụ +84901234567.' })
+    if (password.length < 8 || Buffer.byteLength(password, 'utf8') > 72) return res.status(400).json({ message: 'Mật khẩu cần từ 8 đến 72 ký tự.' })
+    const existing = await pool.query('SELECT id FROM punna_users WHERE username = $1 OR phone = $2 LIMIT 1', [username, phone])
+    if (existing.rowCount) return res.status(409).json({ message: 'PUNNA ID hoặc số điện thoại đã được sử dụng.' })
+    const passwordHash = await bcrypt.hash(password, 12)
+    await sendSmsVerification(phone)
+    await pool.query('DELETE FROM punna_pending_registrations WHERE username = $1 OR phone = $2', [username, phone])
+    await pool.query(
+      'INSERT INTO punna_pending_registrations(username, phone, password_hash, expires_at) VALUES($1, $2, $3, NOW() + INTERVAL \'10 minutes\')',
+      [username, phone, passwordHash],
+    )
+    res.json({ message: 'Đã gửi mã xác minh SMS. Mã có hiệu lực trong 10 phút.' })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/auth/punna/register/verify-otp', authLimiter, async (req, res, next) => {
+  const client = await pool.connect()
+  try {
+    const username = normalizeUsername(req.body?.username)
+    const phone = normalizePhone(req.body?.phone)
+    const password = String(req.body?.password || '')
+    const otp = String(req.body?.otp || '').trim()
+    if (!/^\d{6}$/.test(otp)) return res.status(400).json({ message: 'Mã OTP phải gồm đúng 6 chữ số.' })
+    const pending = await pool.query(
+      'SELECT * FROM punna_pending_registrations WHERE username = $1 AND phone = $2 AND expires_at > NOW() ORDER BY created_at DESC LIMIT 1',
+      [username, phone],
+    )
+    if (!pending.rowCount) return res.status(400).json({ message: 'Yêu cầu đăng ký đã hết hạn. Hãy yêu cầu mã mới.' })
+    const valid = await checkSmsVerification(phone, otp)
+    if (!valid) return res.status(400).json({ message: 'Mã xác minh không chính xác hoặc đã hết hạn.' })
+    await client.query('BEGIN')
+    const inserted = await client.query(
+      `INSERT INTO punna_users(username, phone, phone_verified, password_hash, display_name)
+       VALUES($1, $2, TRUE, $3, $1) RETURNING *`,
+      [username, phone, pending.rows[0].password_hash],
+    )
+    await client.query('DELETE FROM punna_pending_registrations WHERE username = $1 OR phone = $2', [username, phone])
+    await client.query('COMMIT')
+    await createSession(inserted.rows[0].id, res)
+    res.status(201).json({ message: 'Tạo PUNNA ID thành công. Tài khoản đã được xác minh.', user: publicUser(inserted.rows[0]) })
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    if (error.code === '23505') return res.status(409).json({ message: 'PUNNA ID hoặc số điện thoại vừa được đăng ký bởi tài khoản khác.' })
+    next(error)
+  } finally { client.release() }
+})
+
+app.post('/api/auth/punna/login', authLimiter, async (req, res, next) => {
+  try {
+    const username = normalizeUsername(req.body?.username)
+    const password = String(req.body?.password || '')
+    const result = await pool.query('SELECT * FROM punna_users WHERE username = $1 LIMIT 1', [username])
+    const user = result.rows[0]
+    if (!user?.password_hash || !(await bcrypt.compare(password, user.password_hash))) {
+      return res.status(401).json({ message: 'PUNNA ID hoặc mật khẩu không chính xác.' })
+    }
+    await createSession(user.id, res)
+    res.json({ message: 'Đăng nhập PUNNA ID thành công.', user: publicUser(user) })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/auth/punna/password/request-reset-otp', authLimiter, otpLimiter, async (req, res, next) => {
+  try {
+    const username = normalizeUsername(req.body?.username)
+    const phone = normalizePhone(req.body?.phone)
+    if (!validUsername(username) || !validPhone(phone)) return res.status(400).json({ message: 'Thông tin PUNNA ID hoặc số điện thoại chưa hợp lệ.' })
+    const result = await pool.query('SELECT id, phone FROM punna_users WHERE username = $1 AND phone = $2 AND phone_verified = TRUE LIMIT 1', [username, phone])
+    // Keep the response generic so the endpoint does not disclose whether an account exists.
+    if (!result.rowCount) return res.json({ message: 'Nếu thông tin khớp tài khoản, mã xác minh sẽ được gửi đến số điện thoại đã đăng ký.' })
+    await sendSmsVerification(phone)
+    await pool.query('DELETE FROM punna_password_resets WHERE user_id = $1', [result.rows[0].id])
+    await pool.query('INSERT INTO punna_password_resets(user_id, phone, expires_at) VALUES($1, $2, NOW() + INTERVAL \'10 minutes\')', [result.rows[0].id, phone])
+    res.json({ message: 'Đã yêu cầu mã xác minh đặt lại mật khẩu. Mã có hiệu lực trong 10 phút.' })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/auth/punna/password/confirm-reset', authLimiter, async (req, res, next) => {
+  try {
+    const username = normalizeUsername(req.body?.username)
+    const phone = normalizePhone(req.body?.phone)
+    const otp = String(req.body?.otp || '').trim()
+    const newPassword = String(req.body?.newPassword || '')
+    if (!/^\d{6}$/.test(otp)) return res.status(400).json({ message: 'Mã OTP phải gồm đúng 6 chữ số.' })
+    if (newPassword.length < 8 || Buffer.byteLength(newPassword, 'utf8') > 72) return res.status(400).json({ message: 'Mật khẩu mới cần từ 8 đến 72 ký tự.' })
+    const result = await pool.query(
+      `SELECT r.user_id FROM punna_password_resets r JOIN punna_users u ON u.id = r.user_id
+       WHERE u.username = $1 AND r.phone = $2 AND r.expires_at > NOW() ORDER BY r.created_at DESC LIMIT 1`,
+      [username, phone],
+    )
+    if (!result.rowCount) return res.status(400).json({ message: 'Yêu cầu đặt lại mật khẩu đã hết hạn hoặc thông tin không khớp.' })
+    const valid = await checkSmsVerification(phone, otp)
+    if (!valid) return res.status(400).json({ message: 'Mã xác minh không chính xác hoặc đã hết hạn.' })
+    const passwordHash = await bcrypt.hash(newPassword, 12)
+    await pool.query('UPDATE punna_users SET password_hash = $1 WHERE id = $2', [passwordHash, result.rows[0].user_id])
+    await pool.query('DELETE FROM punna_sessions WHERE user_id = $1', [result.rows[0].user_id])
+    await pool.query('DELETE FROM punna_password_resets WHERE user_id = $1', [result.rows[0].user_id])
+    res.json({ message: 'Mật khẩu đã được đặt lại. Hãy đăng nhập bằng mật khẩu mới.' })
+  } catch (error) { next(error) }
+})
+
+async function verifySocialToken(idToken, expectedProvider) {
+  if (!['google', 'facebook'].includes(expectedProvider)) {
+    const error = new Error('Nhà cung cấp đăng nhập không hợp lệ.')
+    error.status = 400
+    throw error
+  }
+  const decoded = await firebaseAdminAuth().verifyIdToken(idToken, true)
+  const signInProvider = decoded.firebase?.sign_in_provider
+  const expectedFirebaseProvider = expectedProvider === 'google' ? 'google.com' : 'facebook.com'
+  if (signInProvider !== expectedFirebaseProvider) {
+    const error = new Error('Token không khớp với nhà cung cấp đăng nhập đã chọn.')
+    error.status = 401
+    throw error
+  }
+  return decoded
+}
+
+app.post('/api/auth/social/firebase', authLimiter, async (req, res, next) => {
+  try {
+    const idToken = String(req.body?.idToken || '')
+    const provider = String(req.body?.provider || '')
+    if (!idToken) return res.status(400).json({ message: 'Thiếu mã xác thực Firebase.' })
+    const decoded = await verifySocialToken(idToken, provider)
+    const identity = await pool.query(
+      'SELECT u.* FROM punna_social_identities i JOIN punna_users u ON u.id = i.user_id WHERE i.provider = $1 AND i.provider_uid = $2 LIMIT 1',
+      [provider, decoded.uid],
+    )
+    const legacy = identity.rowCount ? null : await pool.query('SELECT * FROM punna_users WHERE firebase_uid = $1 LIMIT 1', [decoded.uid])
+    let user = identity.rows[0] || legacy?.rows[0]
+    if (!user) {
+      const username = `ruler_${randomBytes(6).toString('hex')}`
+      const displayName = String(decoded.name || decoded.email || 'PUNNA Ruler').slice(0, 100)
+      const inserted = await pool.query(
+        'INSERT INTO punna_users(username, firebase_uid, display_name) VALUES($1, $2, $3) RETURNING *',
+        [username, decoded.uid, displayName],
+      )
+      user = inserted.rows[0]
+    }
+    await pool.query(
+      `INSERT INTO punna_social_identities(user_id, provider, provider_uid, email)
+       VALUES($1, $2, $3, $4) ON CONFLICT(provider, provider_uid) DO NOTHING`,
+      [user.id, provider, decoded.uid, decoded.email || null],
+    )
+    await createSession(user.id, res)
+    res.json({ message: 'Đăng nhập xã hội thành công. Hồ sơ PUNNA đã sẵn sàng.', user: publicUser(user) })
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'Không thể tạo hồ sơ PUNNA lúc này. Hãy thử lại.' })
+    if (error.code?.startsWith?.('auth/')) return res.status(401).json({ message: 'Mã xác thực Google/Facebook không hợp lệ hoặc đã hết hạn.' })
+    next(error)
+  }
+})
+
+app.post('/api/auth/social/link', authLimiter, requireSession, async (req, res, next) => {
+  try {
+    const idToken = String(req.body?.idToken || '')
+    const provider = String(req.body?.provider || '')
+    if (!idToken) return res.status(400).json({ message: 'Thiếu mã xác thực Firebase.' })
+    const decoded = await verifySocialToken(idToken, provider)
+    const existing = await pool.query(
+      'SELECT user_id FROM punna_social_identities WHERE provider = $1 AND provider_uid = $2 LIMIT 1',
+      [provider, decoded.uid],
+    )
+    if (existing.rowCount && String(existing.rows[0].user_id) !== String(req.user.id)) {
+      return res.status(409).json({ message: 'Tài khoản mạng xã hội này đã được liên kết với một hồ sơ PUNNA khác.' })
+    }
+    const providerOnThisProfile = await pool.query(
+      'SELECT provider_uid FROM punna_social_identities WHERE user_id = $1 AND provider = $2 LIMIT 1',
+      [req.user.id, provider],
+    )
+    if (providerOnThisProfile.rowCount) {
+      if (providerOnThisProfile.rows[0].provider_uid === decoded.uid) {
+        return res.json({ message: `${provider === 'google' ? 'Google' : 'Facebook'} đã được liên kết với hồ sơ này rồi.` })
+      }
+      return res.status(409).json({ message: `Hồ sơ PUNNA đã liên kết một tài khoản ${provider === 'google' ? 'Google' : 'Facebook'} khác.` })
+    }
+    await pool.query(
+      `INSERT INTO punna_social_identities(user_id, provider, provider_uid, email)
+       VALUES($1, $2, $3, $4)`,
+      [req.user.id, provider, decoded.uid, decoded.email || null],
+    )
+    res.json({ message: `Đã liên kết ${provider === 'google' ? 'Google' : 'Facebook'} với hồ sơ PUNNA hiện tại.` })
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'Hồ sơ PUNNA đã có phương thức đăng nhập này hoặc tài khoản đã được liên kết nơi khác.' })
+    if (error.code?.startsWith?.('auth/')) return res.status(401).json({ message: 'Mã xác thực Google/Facebook không hợp lệ hoặc đã hết hạn.' })
+    next(error)
+  }
+})
+
+app.get('/api/auth/me', requireSession, (req, res) => res.json({ user: publicUser(req.user) }))
+
+app.post('/api/auth/logout', async (req, res, next) => {
+  try {
+    const token = readCookie(req.headers.cookie, 'punna_session')
+    if (token) await pool.query('DELETE FROM punna_sessions WHERE token_hash = $1', [hash(token)])
+    res.clearCookie('punna_session', { httpOnly: true, secure: isProduction, sameSite: 'lax', path: '/' })
+    res.json({ message: 'Đã đăng xuất khỏi PUNNA.' })
+  } catch (error) { next(error) }
+})
+
+app.use('/api', (_req, res) => res.status(404).json({ message: 'Không tìm thấy API này.' }))
+
+app.use(express.static(distPath, { index: false, maxAge: isProduction ? '1h' : 0 }))
+app.get('*', async (_req, res, next) => {
+  try { res.send(await readFile(path.join(distPath, 'index.html'), 'utf8')) }
+  catch (error) { next(error) }
+})
+
+app.use((error, _req, res, _next) => {
+  console.error('[PUNNA API]', error)
+  const status = Number(error.status) || 500
+  res.status(status).json({ message: status >= 500 ? (error.message || 'Máy chủ gặp sự cố. Vui lòng thử lại sau.') : error.message })
+})
+
+await migrate()
+app.listen(port, '0.0.0.0', () => console.log(`PUNNA server listening on ${port}`))

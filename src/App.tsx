@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, Crown, Eye, EyeOff,
@@ -7,8 +7,9 @@ import {
 import { FacebookAuthProvider, GoogleAuthProvider, getAuth, signInWithPopup } from 'firebase/auth'
 import { initializeApp, getApps } from 'firebase/app'
 
-type ModalMode = 'login' | 'register' | 'otp'
+type ModalMode = 'login' | 'register' | 'otp' | 'reset' | 'resetOtp'
 type Notice = { kind: 'error' | 'success' | 'info'; text: string } | null
+type PlayerProfile = { id: number; username: string; displayName: string; phoneVerified: boolean; accountType: 'punna' | 'social'; createdAt: string }
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -44,6 +45,14 @@ function App() {
   const [notice, setNotice] = useState<Notice>(null)
   const [busy, setBusy] = useState(false)
   const [language, setLanguage] = useState<'VI' | 'EN'>('VI')
+  const [profile, setProfile] = useState<PlayerProfile | null>(null)
+
+  useEffect(() => {
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then(async (response) => response.ok ? response.json() as Promise<{ user: PlayerProfile }> : null)
+      .then((data) => { if (data?.user) setProfile(data.user) })
+      .catch(() => {})
+  }, [])
 
   const openPunna = () => {
     setModal('login')
@@ -68,10 +77,45 @@ function App() {
       const provider = providerName === 'google' ? new GoogleAuthProvider() : new FacebookAuthProvider()
       provider.setCustomParameters({ prompt: 'select_account' })
       const result = await signInWithPopup(auth, provider)
-      setNotice({ kind: 'success', text: `Đã xác thực ${result.user.displayName || result.user.email || 'tài khoản'} với ${providerName === 'google' ? 'Google' : 'Facebook'}. Bước tiếp theo là đồng bộ hồ sơ PUNNA với máy chủ game.` })
+      const idToken = await result.user.getIdToken()
+      const response = await fetch('/api/auth/social/firebase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ idToken, provider: providerName }),
+      })
+      const data = await response.json() as { message?: string; user?: PlayerProfile }
+      if (!response.ok) throw new Error(data.message || 'Không thể đồng bộ hồ sơ PUNNA.')
+      if (data.user) setProfile(data.user)
+      setNotice({ kind: 'success', text: data.message || 'Đăng nhập thành công.' })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Không thể đăng nhập lúc này.'
       setNotice({ kind: 'error', text: message })
+    }
+  }
+
+  const linkSocial = async (providerName: 'google' | 'facebook') => {
+    setNotice(null)
+    setBusy(true)
+    try {
+      const auth = getFirebaseAuth()
+      const provider = providerName === 'google' ? new GoogleAuthProvider() : new FacebookAuthProvider()
+      provider.setCustomParameters({ prompt: 'select_account' })
+      const result = await signInWithPopup(auth, provider)
+      const idToken = await result.user.getIdToken()
+      const response = await fetch('/api/auth/social/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ idToken, provider: providerName }),
+      })
+      const data = await response.json() as { message?: string }
+      if (!response.ok) throw new Error(data.message || 'Không thể liên kết tài khoản.')
+      setNotice({ kind: 'success', text: data.message || 'Đã liên kết tài khoản.' })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Không thể liên kết tài khoản lúc này.' })
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -96,7 +140,9 @@ function App() {
     setBusy(true)
     setNotice(null)
     try {
-      const data = await callPunnaApi('/api/auth/punna/login', { username: username.trim(), password })
+      const data = await callPunnaApi('/api/auth/punna/login', { username: username.trim(), password }) as { message?: string; user?: PlayerProfile }
+      if (data.user) setProfile(data.user)
+      setModal(null)
       setNotice({ kind: 'success', text: data.message || 'Đăng nhập thành công. Đang chuẩn bị vào thế giới PUNNA.' })
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Không thể kết nối máy chủ tài khoản.' })
@@ -108,13 +154,15 @@ function App() {
   const requestOtp = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (username.trim().length < 3) return setNotice({ kind: 'error', text: 'Tên PUNNA ID cần có ít nhất 3 ký tự.' })
-    if (!/^\+?[0-9\s-]{9,16}$/.test(phone.trim())) return setNotice({ kind: 'error', text: 'Số điện thoại chưa đúng định dạng.' })
+    if (!/^\+[1-9]\d{7,14}$/.test(phone.trim().replace(/[\s()-]/g, ''))) return setNotice({ kind: 'error', text: 'Hãy nhập số điện thoại theo định dạng quốc tế, ví dụ +84901234567.' })
     if (password.length < 8) return setNotice({ kind: 'error', text: 'Mật khẩu cần có ít nhất 8 ký tự.' })
     if (password !== confirmPassword) return setNotice({ kind: 'error', text: 'Mật khẩu xác nhận không khớp.' })
     setBusy(true)
     setNotice(null)
     try {
-      const data = await callPunnaApi('/api/auth/punna/register/request-otp', { username: username.trim(), phone: phone.trim(), password })
+      const normalizedPhone = phone.trim().replace(/[\s()-]/g, '')
+      const data = await callPunnaApi('/api/auth/punna/register/request-otp', { username: username.trim(), phone: normalizedPhone, password })
+      setPhone(normalizedPhone)
       setModal('otp')
       setNotice({ kind: 'success', text: data.message || 'Mã xác minh đã được yêu cầu gửi đến số điện thoại của anh.' })
     } catch (error) {
@@ -130,8 +178,9 @@ function App() {
     setBusy(true)
     setNotice(null)
     try {
-      const data = await callPunnaApi('/api/auth/punna/register/verify-otp', { username: username.trim(), phone: phone.trim(), password, otp })
-      setModal('login')
+      const data = await callPunnaApi('/api/auth/punna/register/verify-otp', { username: username.trim(), phone: phone.trim().replace(/[\s()-]/g, ''), password, otp }) as { message?: string; user?: PlayerProfile }
+      if (data.user) setProfile(data.user)
+      setModal(null)
       setPassword('')
       setConfirmPassword('')
       setOtp('')
@@ -141,6 +190,55 @@ function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  const requestPasswordReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const normalizedPhone = phone.trim().replace(/[\s()-]/g, '')
+    if (!username.trim() || !/^\+[1-9]\d{7,14}$/.test(normalizedPhone)) {
+      setNotice({ kind: 'error', text: 'Hãy nhập PUNNA ID và số điện thoại theo định dạng quốc tế, ví dụ +84901234567.' })
+      return
+    }
+    setBusy(true)
+    setNotice(null)
+    try {
+      const data = await callPunnaApi('/api/auth/punna/password/request-reset-otp', { username: username.trim(), phone: normalizedPhone })
+      setPhone(normalizedPhone)
+      setModal('resetOtp')
+      setNotice({ kind: 'info', text: data.message || 'Nếu thông tin khớp tài khoản, mã xác minh sẽ được gửi.' })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Không thể yêu cầu đặt lại mật khẩu.' })
+    } finally { setBusy(false) }
+  }
+
+  const confirmPasswordReset = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!/^\d{6}$/.test(otp)) return setNotice({ kind: 'error', text: 'Mã OTP phải gồm 6 chữ số.' })
+    if (password.length < 8) return setNotice({ kind: 'error', text: 'Mật khẩu mới cần ít nhất 8 ký tự.' })
+    if (password !== confirmPassword) return setNotice({ kind: 'error', text: 'Mật khẩu xác nhận không khớp.' })
+    setBusy(true)
+    setNotice(null)
+    try {
+      const data = await callPunnaApi('/api/auth/punna/password/confirm-reset', { username: username.trim(), phone: phone.trim(), otp, newPassword: password })
+      setModal('login')
+      setPassword('')
+      setConfirmPassword('')
+      setOtp('')
+      setNotice({ kind: 'success', text: data.message || 'Mật khẩu đã được đặt lại.' })
+    } catch (error) {
+      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Không thể đặt lại mật khẩu.' })
+    } finally { setBusy(false) }
+  }
+
+  const logout = async () => {
+    setBusy(true)
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' })
+      setProfile(null)
+      setNotice({ kind: 'success', text: 'Đã đăng xuất khỏi PUNNA.' })
+    } catch {
+      setNotice({ kind: 'error', text: 'Không thể đăng xuất lúc này. Hãy thử lại.' })
+    } finally { setBusy(false) }
   }
 
   return (
@@ -188,17 +286,33 @@ function App() {
           <h2>Enter the realm</h2>
           <p className="panel-description">Choose how you wish to enter the world of PUNNA.</p>
 
-          <div className="provider-list">
-            <button className="provider-button google-button" type="button" onClick={() => void signInSocial('google')}>
-              <span className="provider-icon"><GoogleMark /></span><span className="provider-copy"><b>Continue with Google</b><small>Sign in securely with your Google account</small></span><ArrowRight className="provider-arrow" size={18} />
-            </button>
-            <button className="provider-button facebook-button" type="button" onClick={() => void signInSocial('facebook')}>
-              <span className="provider-icon"><FacebookMark /></span><span className="provider-copy"><b>Continue with Facebook</b><small>Enter the realm through Facebook</small></span><ArrowRight className="provider-arrow" size={18} />
-            </button>
-            <button className="provider-button punna-button" type="button" onClick={openPunna}>
-              <span className="punna-icon"><Crown size={23} strokeWidth={1.45} /></span><span className="provider-copy"><b>Continue with PUNNA ID</b><small>Your own identity across the empire</small></span><ArrowRight className="provider-arrow" size={18} />
-            </button>
-          </div>
+          {profile ? (
+            <div className="signed-in-card">
+              <div className="signed-in-emblem"><Crown size={25} /></div>
+              <p className="signed-in-kicker">IDENTITY VERIFIED</p>
+              <h3>Welcome, {profile.displayName}</h3>
+              <p className="signed-in-id">PUNNA ID · {profile.username}</p>
+              <div className="signed-in-status"><ShieldCheck size={15} /> ACCOUNT SESSION ACTIVE</div>
+              <p className="identity-link-label">LINK ANOTHER SIGN-IN METHOD</p>
+              <div className="identity-link-actions">
+                <button type="button" onClick={() => void linkSocial('google')} disabled={busy}>Link Google</button>
+                <button type="button" onClick={() => void linkSocial('facebook')} disabled={busy}>Link Facebook</button>
+              </div>
+              <button className="modal-submit signed-in-logout" type="button" onClick={() => void logout()} disabled={busy}>{busy ? 'PLEASE WAIT...' : 'SIGN OUT'} <ArrowRight size={17} /></button>
+            </div>
+          ) : (
+            <div className="provider-list">
+              <button className="provider-button google-button" type="button" onClick={() => void signInSocial('google')}>
+                <span className="provider-icon"><GoogleMark /></span><span className="provider-copy"><b>Continue with Google</b><small>Sign in securely with your Google account</small></span><ArrowRight className="provider-arrow" size={18} />
+              </button>
+              <button className="provider-button facebook-button" type="button" onClick={() => void signInSocial('facebook')}>
+                <span className="provider-icon"><FacebookMark /></span><span className="provider-copy"><b>Continue with Facebook</b><small>Enter the realm through Facebook</small></span><ArrowRight className="provider-arrow" size={18} />
+              </button>
+              <button className="provider-button punna-button" type="button" onClick={openPunna}>
+                <span className="punna-icon"><Crown size={23} strokeWidth={1.45} /></span><span className="provider-copy"><b>Continue with PUNNA ID</b><small>Your own identity across the empire</small></span><ArrowRight className="provider-arrow" size={18} />
+              </button>
+            </div>
+          )}
           {!modal && notice && <div className={`notice panel-notice notice-${notice.kind}`} role="status">{notice.text}</div>}
           <div className="panel-divider"><span /> YOUR JOURNEY BEGINS HERE <span /></div>
           <div className="security-line"><ShieldCheck size={15} /> SECURE ACCOUNT · ONE SHARED WORLD</div>
@@ -217,8 +331,8 @@ function App() {
             <button className="modal-close" type="button" onClick={closeModal} aria-label="Đóng cửa sổ"><X size={19} /></button>
             <div className="modal-crest"><Crown size={25} /></div>
             <p className="modal-kicker">PUNNA ACCOUNT GATEWAY</p>
-            <h2 id="modal-title">{modal === 'login' ? 'Welcome back, ruler' : modal === 'register' ? 'Create your PUNNA ID' : 'Verify your identity'}</h2>
-            <p className="modal-subtitle">{modal === 'login' ? 'Your empire is waiting for you.' : modal === 'register' ? 'One identity. Every chapter of your legacy.' : `Enter the six-digit code sent to ${phone}.`}</p>
+            <h2 id="modal-title">{modal === 'login' ? 'Welcome back, ruler' : modal === 'register' ? 'Create your PUNNA ID' : modal === 'reset' ? 'Recover your PUNNA ID' : modal === 'resetOtp' ? 'Set a new password' : 'Verify your identity'}</h2>
+            <p className="modal-subtitle">{modal === 'login' ? 'Your empire is waiting for you.' : modal === 'register' ? 'One identity. Every chapter of your legacy.' : modal === 'reset' ? 'Verify the phone number linked to your account.' : modal === 'resetOtp' ? `Enter the code sent to ${phone} and choose a new password.` : `Enter the six-digit code sent to ${phone}.`}</p>
 
             {modal === 'login' && <>
               <form className="modal-form" onSubmit={(event) => void submitLogin(event)}>
@@ -227,6 +341,7 @@ function App() {
                 <button className="modal-submit" type="submit" disabled={busy}>{busy ? 'CONNECTING...' : 'ENTER YOUR EMPIRE'} <ArrowRight size={17} /></button>
               </form>
               <div className="modal-switch">New to this world? <button type="button" onClick={() => { setModal('register'); setNotice(null) }}>Create a PUNNA ID</button></div>
+              <div className="modal-switch"><button type="button" onClick={() => { setModal('reset'); setNotice(null); setPassword(''); setConfirmPassword(''); setOtp('') }}>Forgot password?</button></div>
               <button className="back-link" type="button" onClick={closeModal}><ArrowLeft size={14} /> Back to sign-in methods</button>
             </>}
 
@@ -240,6 +355,25 @@ function App() {
               </form>
               <div className="modal-switch">Already have an account? <button type="button" onClick={() => { setModal('login'); setNotice(null) }}>Sign in</button></div>
               <button className="back-link" type="button" onClick={closeModal}><ArrowLeft size={14} /> Back to sign-in methods</button>
+            </>}
+
+            {modal === 'reset' && <>
+              <form className="modal-form" onSubmit={(event) => void requestPasswordReset(event)}>
+                <label className="field-label"><span>PUNNA ID / USERNAME</span><div className="input-wrap"><UserRound size={17} /><input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Your PUNNA ID" autoComplete="username" required /></div></label>
+                <label className="field-label"><span>REGISTERED PHONE NUMBER</span><div className="input-wrap"><Phone size={17} /><input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+84 9xx xxx xxx" autoComplete="tel" required /></div></label>
+                <button className="modal-submit" type="submit" disabled={busy}>{busy ? 'REQUESTING CODE...' : 'SEND RECOVERY CODE'} <ArrowRight size={17} /></button>
+              </form>
+              <button className="back-link" type="button" onClick={() => { setModal('login'); setNotice(null) }}><ArrowLeft size={14} /> Back to login</button>
+            </>}
+
+            {modal === 'resetOtp' && <>
+              <form className="modal-form" onSubmit={(event) => void confirmPasswordReset(event)}>
+                <label className="field-label"><span>6-DIGIT VERIFICATION CODE</span><div className="input-wrap"><Mail size={17} /><input value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="000000" inputMode="numeric" autoComplete="one-time-code" required maxLength={6} /></div></label>
+                <label className="field-label"><span>NEW PASSWORD</span><div className="input-wrap"><LockKeyhole size={17} /><input type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters" autoComplete="new-password" required minLength={8} /></div></label>
+                <label className="field-label"><span>CONFIRM NEW PASSWORD</span><div className="input-wrap"><KeyRound size={17} /><input type={showConfirm ? 'text' : 'password'} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Enter password again" autoComplete="new-password" required /></div></label>
+                <button className="modal-submit" type="submit" disabled={busy}>{busy ? 'UPDATING PASSWORD...' : 'RESET PASSWORD'} <CheckCircle2 size={17} /></button>
+              </form>
+              <button className="back-link" type="button" onClick={() => { setModal('reset'); setNotice(null) }}><ArrowLeft size={14} /> Back</button>
             </>}
 
             {modal === 'otp' && <>
