@@ -165,31 +165,6 @@ function App() {
     }
   }
 
-  const linkSocial = async (providerName: 'google' | 'facebook') => {
-    setNotice(null)
-    setBusy(true)
-    try {
-      const auth = getFirebaseAuth()
-      const provider = providerName === 'google' ? new GoogleAuthProvider() : new FacebookAuthProvider()
-      provider.setCustomParameters({ prompt: 'select_account' })
-      const result = await signInWithPopup(auth, provider)
-      const idToken = await result.user.getIdToken()
-      const response = await fetch('/api/auth/social/link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ idToken, provider: providerName }),
-      })
-      const data = await response.json() as { message?: string }
-      if (!response.ok) throw new Error(data.message || 'Không thể liên kết tài khoản.')
-      setNotice({ kind: 'success', text: data.message || 'Đã liên kết tài khoản.' })
-    } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Không thể liên kết tài khoản lúc này.' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const callPunnaApi = async (path: string, payload: Record<string, string>) => {
     const response = await fetch(path, {
       method: 'POST',
@@ -359,33 +334,17 @@ function App() {
           <h2>Enter the realm</h2>
           <p className="panel-description">Choose how you wish to enter the world of PUNNA.</p>
 
-          {profile ? (
-            <div className="signed-in-card">
-              <div className="signed-in-emblem"><Crown size={25} /></div>
-              <p className="signed-in-kicker">IDENTITY VERIFIED</p>
-              <h3>Welcome, {profile.displayName}</h3>
-              <p className="signed-in-id">PUNNA ID · {profile.username}</p>
-              <div className="signed-in-status"><ShieldCheck size={15} /> ACCOUNT SESSION ACTIVE</div>
-              <p className="identity-link-label">LINK ANOTHER SIGN-IN METHOD</p>
-              <div className="identity-link-actions">
-                <button type="button" onClick={() => void linkSocial('google')} disabled={busy}>Link Google</button>
-                <button type="button" onClick={() => void linkSocial('facebook')} disabled={busy}>Link Facebook</button>
-              </div>
-              <button className="modal-submit signed-in-logout" type="button" onClick={() => void logout()} disabled={busy}>{busy ? 'PLEASE WAIT...' : 'SIGN OUT'} <ArrowRight size={17} /></button>
-            </div>
-          ) : (
-            <div className="provider-list">
-              <button className="provider-button google-button" type="button" onClick={() => void signInSocial('google')}>
-                <span className="provider-icon"><GoogleMark /></span><span className="provider-copy"><b>Continue with Google</b><small>Sign in securely with your Google account</small></span><ArrowRight className="provider-arrow" size={18} />
-              </button>
-              <button className="provider-button facebook-button" type="button" onClick={() => void signInSocial('facebook')}>
-                <span className="provider-icon"><FacebookMark /></span><span className="provider-copy"><b>Continue with Facebook</b><small>Enter the realm through Facebook</small></span><ArrowRight className="provider-arrow" size={18} />
-              </button>
-              <button className="provider-button punna-button" type="button" onClick={openPunna}>
-                <span className="punna-icon"><Crown size={23} strokeWidth={1.45} /></span><span className="provider-copy"><b>Continue with PUNNA ID</b><small>Your own identity across the empire</small></span><ArrowRight className="provider-arrow" size={18} />
-              </button>
-            </div>
-          )}
+          <div className="provider-list">
+            <button className="provider-button google-button" type="button" onClick={() => void signInSocial('google')}>
+              <span className="provider-icon"><GoogleMark /></span><span className="provider-copy"><b>Continue with Google</b><small>Sign in securely with your Google account</small></span><ArrowRight className="provider-arrow" size={18} />
+            </button>
+            <button className="provider-button facebook-button" type="button" onClick={() => void signInSocial('facebook')}>
+              <span className="provider-icon"><FacebookMark /></span><span className="provider-copy"><b>Continue with Facebook</b><small>Enter the realm through Facebook</small></span><ArrowRight className="provider-arrow" size={18} />
+            </button>
+            <button className="provider-button punna-button" type="button" onClick={openPunna}>
+              <span className="punna-icon"><Crown size={23} strokeWidth={1.45} /></span><span className="provider-copy"><b>Continue with PUNNA ID</b><small>Your own identity across the empire</small></span><ArrowRight className="provider-arrow" size={18} />
+            </button>
+          </div>
           {!modal && notice && <div className={`notice panel-notice notice-${notice.kind}`} role="status">{notice.text}</div>}
           <div className="panel-divider"><span /> YOUR JOURNEY BEGINS HERE <span /></div>
           <div className="security-line"><ShieldCheck size={15} /> SECURE ACCOUNT · ONE SHARED WORLD</div>
