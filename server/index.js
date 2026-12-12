@@ -99,6 +99,16 @@ async function migrate() {
       UNIQUE(provider, provider_uid),
       UNIQUE(user_id, provider)
     );
+    CREATE TABLE IF NOT EXISTS punna_empires (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL UNIQUE REFERENCES punna_users(id) ON DELETE CASCADE,
+      empire_name VARCHAR(40) NOT NULL,
+      emblem VARCHAR(12) NOT NULL DEFAULT '🏰',
+      government VARCHAR(40) NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS punna_empires_name_unique_idx ON punna_empires (LOWER(empire_name));
   `)
   await pool.query('DELETE FROM punna_pending_registrations WHERE expires_at < NOW()')
   await pool.query('DELETE FROM punna_password_resets WHERE expires_at < NOW()')
@@ -208,7 +218,7 @@ function firebaseAdminAuth() {
 app.get('/api/health', async (_req, res) => {
   try {
     await pool.query('SELECT 1')
-    res.json({ status: 'ok', service: 'punna-auth', database: 'connected' })
+    res.json({ status: 'ok', service: 'punna-world-api', database: 'connected' })
   } catch {
     res.status(503).json({ status: 'error', database: 'unavailable' })
   }
@@ -409,6 +419,52 @@ app.post('/api/auth/social/link', authLimiter, requireSession, async (req, res, 
 })
 
 app.get('/api/auth/me', requireSession, (req, res) => res.json({ user: publicUser(req.user) }))
+
+// Player empire setup is stored in PostgreSQL, never in browser localStorage.
+app.get('/api/game/empire', requireSession, async (req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, empire_name AS "empireName", emblem, government, created_at AS "createdAt"
+       FROM punna_empires WHERE user_id = $1 LIMIT 1`,
+      [req.user.id],
+    )
+    res.json({ empire: result.rows[0] || null })
+  } catch (error) { next(error) }
+})
+
+app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next) => {
+  try {
+    const empireName = String(req.body?.empireName || '').trim().replace(/\s+/g, ' ')
+    const emblem = String(req.body?.emblem || '🏰').trim()
+    const government = String(req.body?.government || '')
+    const allowedGovernments = [
+      'Feudal Monarchy', 'Aristocratic Republic', 'Centralized Empire',
+      'Tribal Confederation', 'Theocracy', 'Merchant Republic',
+    ]
+    const allowedEmblems = ['🏰', '🦁', '🐉', '🦅', '⚔️', '👑']
+    if (empireName.length < 3 || empireName.length > 40) {
+      return res.status(400).json({ message: 'Tên đế quốc cần từ 3 đến 40 ký tự.' })
+    }
+    if (!allowedGovernments.includes(government)) {
+      return res.status(400).json({ message: 'Thể chế chính trị không hợp lệ.' })
+    }
+    if (!allowedEmblems.includes(emblem)) {
+      return res.status(400).json({ message: 'Biểu tượng đế quốc không hợp lệ.' })
+    }
+    const existing = await pool.query('SELECT id FROM punna_empires WHERE user_id = $1 LIMIT 1', [req.user.id])
+    if (existing.rowCount) return res.status(409).json({ message: 'Tài khoản này đã thành lập đế quốc.' })
+    const result = await pool.query(
+      `INSERT INTO punna_empires(user_id, empire_name, emblem, government)
+       VALUES($1, $2, $3, $4)
+       RETURNING id, empire_name AS "empireName", emblem, government, created_at AS "createdAt"`,
+      [req.user.id, empireName, emblem, government],
+    )
+    res.status(201).json({ message: 'Đế quốc đã được lưu vào máy chủ PUNNA.', empire: result.rows[0] })
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ message: 'Tên đế quốc này đã được sử dụng. Hãy chọn tên khác.' })
+    next(error)
+  }
+})
 
 app.post('/api/auth/logout', async (req, res, next) => {
   try {

@@ -2,14 +2,16 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, Crown, Eye, EyeOff,
-  KeyRound, LockKeyhole, Mail, Phone, ShieldCheck, Sparkles, UserRound, X,
+  KeyRound, LockKeyhole, Mail, Phone, ShieldCheck, Sparkles, UserRound, X, Map, Crown as CrownIcon,
+  Castle, Swords, ScrollText, FlaskConical, Users, LogOut, Globe2, Compass,
 } from 'lucide-react'
 import { FacebookAuthProvider, GoogleAuthProvider, getAuth, signInWithPopup } from 'firebase/auth'
 import { initializeApp, getApps } from 'firebase/app'
 
 type ModalMode = 'login' | 'register' | 'otp' | 'reset' | 'resetOtp'
 type Notice = { kind: 'error' | 'success' | 'info'; text: string } | null
-type PlayerProfile = { id: number; username: string; displayName: string; phoneVerified: boolean; accountType: 'punna' | 'social'; createdAt: string }
+type PlayerProfile = { id: number | string; username: string; displayName: string; phoneVerified: boolean; accountType: 'punna' | 'social'; createdAt: string }
+type PlayerEmpire = { id: number | string; empireName: string; emblem: string; government: string; createdAt: string }
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -31,6 +33,75 @@ function GoogleMark() {
 
 function FacebookMark() {
   return <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#1877F2"/><path fill="#fff" d="M22.3 33V21.8h3.8l.57-4.4H22.3v-2.8c0-1.27.35-2.14 2.18-2.14h2.33V8.52c-.4-.05-1.78-.17-3.38-.17-3.35 0-5.64 2.05-5.64 5.81v3.24h-3.8v4.4h3.8V33h4.51Z"/></svg>
+}
+
+function WorldScreen({ profile, onLogout }: { profile: PlayerProfile; onLogout: () => void }) {
+  const [empire, setEmpire] = useState<PlayerEmpire | null>(null)
+  const [empireLoaded, setEmpireLoaded] = useState(false)
+  const [showSetup, setShowSetup] = useState(false)
+  const [savingEmpire, setSavingEmpire] = useState(false)
+  const [tab, setTab] = useState<'world' | 'empire' | 'profile'>('world')
+  const [empireName, setEmpireName] = useState('')
+  const [government, setGovernment] = useState('Feudal Monarchy')
+  const [flag, setFlag] = useState('🏰')
+  const [notice, setNotice] = useState('')
+
+  useEffect(() => {
+    let active = true
+    fetch('/api/game/empire', { credentials: 'include' })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({})) as { empire?: PlayerEmpire | null; message?: string }
+        if (!response.ok) throw new Error(data.message || 'Không thể tải dữ liệu đế quốc từ máy chủ.')
+        if (!active) return
+        setEmpire(data.empire || null)
+        if (!data.empire) setShowSetup(true)
+      })
+      .catch((error) => { if (active) setNotice(error instanceof Error ? error.message : 'Không thể kết nối máy chủ đế quốc.') })
+      .finally(() => { if (active) setEmpireLoaded(true) })
+    return () => { active = false }
+  }, [])
+
+  const finishSetup = async () => {
+    if (empireName.trim().length < 3) { setNotice('Tên đế quốc cần có ít nhất 3 ký tự.'); return }
+    setSavingEmpire(true)
+    setNotice('')
+    try {
+      const response = await fetch('/api/game/empire', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ empireName: empireName.trim(), emblem: flag, government }),
+      })
+      const data = await response.json().catch(() => ({})) as { empire?: PlayerEmpire; message?: string }
+      if (!response.ok) throw new Error(data.message || 'Không thể lưu đế quốc.')
+      if (data.empire) setEmpire(data.empire)
+      setShowSetup(false)
+      setTab('world')
+      setNotice(data.message || 'Đế quốc đã được lưu trên máy chủ.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Không thể lưu đế quốc. Hãy thử lại.')
+    } finally { setSavingEmpire(false) }
+  }
+  const nav = [
+    { id: 'world' as const, label: 'Bản đồ thế giới', icon: Globe2 },
+    { id: 'empire' as const, label: 'Đế quốc của tôi', icon: Castle },
+    { id: 'profile' as const, label: 'Hồ sơ người chơi', icon: UserRound },
+  ]
+  return <div className="game-shell">
+    <header className="game-topbar"><div className="game-brand"><span className="game-brand-crest"><CrownIcon size={19}/></span><span>PUNNA <b>RISE OF EMPIRES</b></span></div><div className="game-top-right"><span className="world-live"><i/> WORLD PREVIEW</span><button className="game-user" onClick={() => setTab('profile')}><UserRound size={16}/>{profile.displayName}<ChevronDown size={14}/></button></div></header>
+    <aside className="game-sidebar"><div className="sidebar-caption">THE REALM</div>{nav.map(item => <button key={item.id} className={`side-link ${tab===item.id?'active':''}`} onClick={()=>setTab(item.id)}><item.icon size={17}/>{item.label}</button>)}<div className="sidebar-separator"/><div className="sidebar-caption">COMING SYSTEMS</div><div className="side-disabled"><Swords size={16}/> Quân đội</div><div className="side-disabled"><ScrollText size={16}/> Ngoại giao</div><div className="side-disabled"><FlaskConical size={16}/> Nghiên cứu</div><div className="side-disabled"><Users size={16}/> Dân cư</div><div className="sidebar-bottom"><button className="side-link" onClick={onLogout}><LogOut size={16}/> Đăng xuất</button></div></aside>
+    <main className="game-main">
+      {tab==='world' && <>
+        <div className="game-heading"><div><div className="game-eyebrow">ONE SHARED PERSISTENT WORLD</div><h1>Bản đồ thế giới</h1><p>Khám phá địa hình và những vùng lãnh thổ trong thế giới PUNNA.</p></div><div className="world-coordinates"><Compass size={16}/> WORLD MAP · PREVIEW</div></div>
+        <div className="map-frame"><div className="map-toolbar"><span><Map size={15}/> THẾ GIỚI ĐÃ BIẾT</span><span className="map-zoom">−　100%　＋</span></div><div className="world-map-art"><svg viewBox="0 0 1100 650" role="img" aria-label="Bản xem trước bản đồ địa hình PUNNA"><defs><linearGradient id="land" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#53694a"/><stop offset=".55" stopColor="#66734b"/><stop offset="1" stopColor="#394d3e"/></linearGradient><linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#203c49"/><stop offset="1" stopColor="#122832"/></linearGradient><pattern id="forest" width="34" height="30" patternUnits="userSpaceOnUse"><path d="M8 25 15 8 22 25Z" fill="#243d30" opacity=".8"/><path d="M24 28 29 16 34 28Z" fill="#304b36" opacity=".7"/></pattern><pattern id="gridmap" width="55" height="55" patternUnits="userSpaceOnUse"><path d="M55 0H0V55" fill="none" stroke="#d8c99a" strokeOpacity=".07"/></pattern></defs><rect width="1100" height="650" fill="url(#sea)"/><path d="M0 105 110 76 205 95 265 63 362 94 430 70 525 115 604 88 710 125 786 95 878 123 975 85 1100 112V650H0Z" fill="#203b45"/><path d="M-20 174 82 132 170 153 225 122 310 154 390 127 472 166 542 145 613 185 689 154 762 179 846 145 925 176 1007 142 1125 181 1110 535 1045 560 965 536 884 575 807 552 720 590 633 558 545 585 452 555 359 590 270 552 174 575 90 535 -20 560Z" fill="url(#land)" stroke="#a8a078" strokeOpacity=".6" strokeWidth="3"/><path d="M-20 174 82 132 170 153 225 122 310 154 390 127 472 166 542 145 613 185 689 154 762 179 846 145 925 176 1007 142 1125 181 1110 535 1045 560 965 536 884 575 807 552 720 590 633 558 545 585 452 555 359 590 270 552 174 575 90 535 -20 560Z" fill="url(#forest)" opacity=".65"/><path d="M65 205 135 180 195 214 243 190 280 227 235 270 175 264 120 286 73 254Z" fill="#8a8a62" opacity=".8"/><path d="M490 170 548 145 600 179 630 228 595 266 548 247 510 215Z" fill="#a39b72" opacity=".85"/><path d="M785 186 845 160 908 190 930 230 890 267 832 248 800 220Z" fill="#8b9169"/><path d="M330 160Q390 235 355 310T430 440T390 560" fill="none" stroke="#6fa6a2" strokeWidth="13" opacity=".8"/><path d="M700 180Q670 255 735 325T780 485" fill="none" stroke="#75a9a4" strokeWidth="10" opacity=".72"/><path d="M70 350Q180 310 285 350T480 350T680 370T900 345" fill="none" stroke="#c5ad7a" strokeWidth="5" strokeDasharray="12 9" opacity=".65"/><path d="M150 450 215 400 285 420 330 480 275 530 190 515Z" fill="#8b8060" opacity=".8"/><path d="M610 420 680 380 765 415 790 485 735 525 650 505Z" fill="#8c8863" opacity=".85"/><path d="M0 0H1100V650H0Z" fill="url(#gridmap)"/><g fill="#c7c3a1" stroke="#263a31" strokeWidth="3"><path d="m165 165 20-37 21 37-21-10Z"/><path d="m204 181 24-45 25 45-25-12Z"/><path d="m245 168 18-32 19 32-19-9Z"/><path d="m520 165 23-42 24 42-24-11Z"/><path d="m558 183 26-49 27 49-27-13Z"/><path d="m596 195 18-34 20 34-20-10Z"/><path d="m830 172 22-40 23 40-23-11Z"/><path d="m870 190 20-36 21 36-21-10Z"/></g><g fill="#d6bd80" stroke="#352b1c" strokeWidth="2"><circle cx="430" cy="350" r="13"/><circle cx="740" cy="430" r="11"/><circle cx="910" cy="310" r="10"/></g><g fill="#f3dfb0" fontFamily="Georgia" fontSize="18" letterSpacing="3"><text x="390" y="390">THE WESTERN REACH</text><text x="680" y="470">GREENLANDS</text><text x="845" y="285">EASTERN MARCH</text></g></svg><div className="map-compass">N<br/><span>✦</span></div><div className="map-scale">━━━ 100 km</div></div><div className="map-legend"><span><i className="legend-land"/> Địa hình tự nhiên</span><span><i className="legend-water"/> Sông & biển</span><span><i className="legend-road"/> Tuyến đường</span></div></div>
+        <div className="map-bottom-grid"><div className="info-tile"><span className="tile-icon"><Globe2 size={18}/></span><div><b>Thế giới chung</b><small>Một máy chủ cho tất cả người chơi</small></div></div><div className="info-tile"><span className="tile-icon"><Castle size={18}/></span><div><b>{empire?'Đế quốc đã khởi tạo':empireLoaded?'Chưa có đế quốc':'Đang tải dữ liệu...'}</b><small>{empire?empire.empireName:'Hoàn tất thiết lập để bắt đầu'}</small></div></div><div className="info-tile"><span className="tile-icon"><ShieldCheck size={18}/></span><div><b>Trạng thái tài khoản</b><small>Đã đăng nhập · {profile.username}</small></div></div></div>
+      </>}
+      {tab==='empire' && <div className="content-panel"><div className="game-eyebrow">YOUR REALM</div><h1>Đế quốc của tôi</h1>{empire?<><div className="empire-banner"><div className="empire-flag">{empire.emblem}</div><div><h2>{empire.empireName}</h2><p>{empire.government} · Giai đoạn khởi đầu</p></div></div><div className="empty-state-grid"><div><b>Chưa có lãnh thổ</b><small>Dữ liệu lãnh thổ sẽ được kết nối với máy chủ thế giới.</small></div><div><b>Chưa có dân số</b><small>Dân cư sẽ được tạo khi hệ thống khởi tạo lãnh thổ hoạt động.</small></div><div><b>Chưa có công trình</b><small>Người chơi sẽ tự xây dựng khu định cư.</small></div></div></>:<div className="empty-state"><Castle size={35}/><h2>Chưa thành lập đế quốc</h2><p>Hoàn tất bước khởi tạo để chọn tên và thể chế cho đế quốc của anh.</p><button className="gold-action" onClick={()=>setShowSetup(true)}>THÀNH LẬP ĐẾ QUỐC</button></div>}</div>}
+      {tab==='profile' && <div className="content-panel"><div className="game-eyebrow">PLAYER IDENTITY</div><h1>Hồ sơ người chơi</h1><div className="profile-hero"><div className="profile-avatar"><UserRound size={34}/></div><div><h2>{profile.displayName}</h2><p>{profile.accountType === 'punna' ? 'PUNNA ID' : 'TÀI KHOẢN MẠNG XÃ HỘI'} · {profile.username}</p><span className="profile-verified"><ShieldCheck size={14}/> Tài khoản đã xác thực</span></div></div><div className="profile-details"><div><small>ID NGƯỜI CHƠI</small><b>#{profile.id}</b></div><div><small>NGÀY THAM GIA</small><b>{new Date(profile.createdAt).toLocaleDateString('vi-VN')}</b></div><div><small>LOẠI TÀI KHOẢN</small><b>{profile.accountType==='punna'?'PUNNA ID':'Tài khoản mạng xã hội'}</b></div><div><small>TRẠNG THÁI</small><b>Đang hoạt động</b></div></div><div className="profile-note">Các thao tác liên kết Google/Facebook, đổi mật khẩu và quản lý số điện thoại sẽ được mở rộng trong phần cài đặt tài khoản.</div><button className="logout-action" onClick={onLogout}><LogOut size={16}/> ĐĂNG XUẤT</button></div>}
+      {notice && <div className="game-toast">{notice}</div>}
+    </main>
+    {showSetup && <div className="setup-overlay"><section className="setup-card"><div className="setup-crest"><CrownIcon size={27}/></div><div className="game-eyebrow">A NEW LEGACY BEGINS</div><h2>Thành lập đế quốc</h2><p>Trước khi bước vào thế giới, hãy đặt nền móng cho đế quốc của anh.</p><label>TÊN ĐẾ QUỐC<input value={empireName} onChange={e=>setEmpireName(e.target.value)} placeholder="Ví dụ: Đế quốc PUNNA" maxLength={32}/></label><label>QUỐC KỲ / BIỂU TƯỢNG<div className="flag-options">{['🏰','🦁','🐉','🦅','⚔️','👑'].map(f=><button key={f} className={flag===f?'selected':''} onClick={()=>setFlag(f)}>{f}</button>)}</div></label><label>THỂ CHẾ CHÍNH TRỊ<select value={government} onChange={e=>setGovernment(e.target.value)}><option>Feudal Monarchy</option><option>Aristocratic Republic</option><option>Centralized Empire</option><option>Tribal Confederation</option><option>Theocracy</option><option>Merchant Republic</option></select></label>{notice && <div className="setup-error">{notice}</div>}<button className="gold-action" onClick={() => void finishSetup()} disabled={savingEmpire}>{savingEmpire?'ĐANG LƯU...':'XÁC NHẬN THÀNH LẬP'} <ArrowRight size={16}/></button><small className="setup-disclaimer">Thông tin tên, quốc kỳ và thể chế sẽ được lưu vào cơ sở dữ liệu máy chủ.</small></section></div>}
+  </div>
 }
 
 function App() {
@@ -240,6 +311,8 @@ function App() {
       setNotice({ kind: 'error', text: 'Không thể đăng xuất lúc này. Hãy thử lại.' })
     } finally { setBusy(false) }
   }
+
+  if (profile) return <WorldScreen profile={profile} onLogout={() => void logout()} />
 
   return (
     <main className="landing-shell">

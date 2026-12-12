@@ -1,8 +1,8 @@
-# PUNNA: RISE OF EMPIRES — Account Gateway (0.3)
+# PUNNA: RISE OF EMPIRES — Persistent Accounts & Empire Profile (0.5)
 
-Version 0.3 adds the first real account backend to the 0.2 cinematic login gateway.
+Version 0.5 adds PostgreSQL-backed empire creation and retrieval to the authenticated world/profile shell.
 
-## Included in 0.3
+## Included
 
 - React + TypeScript + Vite login interface retained from 0.2.
 - Express API served from the same web process and origin as the built frontend.
@@ -19,6 +19,10 @@ Version 0.3 adds the first real account backend to the 0.2 cinematic login gatew
 - Explicitly link Google/Facebook to the currently authenticated PUNNA profile after a fresh provider sign-in.
 - Social accounts are not automatically merged based on matching email addresses.
 - `/api/health` endpoint for service/database health checks.
+- PostgreSQL-backed empire profile: empire name, emblem, government and creation date.
+- Authenticated `GET /api/game/empire` and `POST /api/game/empire` routes.
+- One empire per player account; duplicate empire names are rejected case-insensitively.
+- Empire setup is no longer stored in browser `localStorage`; it is fetched from and saved to PostgreSQL.
 
 ## Requirements
 
@@ -118,3 +122,40 @@ Google/Facebook sign-in creates or retrieves a PUNNA player profile using the ve
 ```bash
 npm run build
 ```
+
+## Version 0.4 — World entry and player screens (updated in 0.5)
+
+After a successful PUNNA ID / Google / Facebook authentication, the app now routes to an authenticated game shell instead of leaving the player on the login card. The shell includes:
+
+- A stylized world-map preview as the first screen after sign-in.
+- A first-time empire setup dialog for empire name, emblem and government type.
+- Separate navigation for World Map, My Empire and Player Profile.
+- A player profile view with account identity and basic account status.
+- A sign-out action from the authenticated shell.
+
+### Important implementation boundary
+
+The map is currently a front-end visual preview, not a live multiplayer map. Empire setup is now stored in PostgreSQL and tied to the authenticated player account. On login, the app retrieves the saved empire from the server; a new player is prompted to create one, and a returning player sees the saved name, emblem and government. This does not yet allocate a real server-side territory, synchronize a live world map, or enforce the three-day protection rule. The map remains a visual preview and population/building/territory values remain placeholders.
+
+
+## Version 0.5 — Persistent player and empire data
+
+### What is persistent
+
+- PUNNA ID account: username, verified phone number, bcrypt password hash and account creation date in PostgreSQL.
+- Social account identity: verified Firebase UID and provider mapping in PostgreSQL.
+- Login session: server-side hashed session token in PostgreSQL; browser receives only an HttpOnly cookie.
+- Player empire: one empire per account, including name, emblem and government, in PostgreSQL.
+
+### New API routes
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/game/empire` | Retrieve the signed-in player's saved empire |
+| POST | `/api/game/empire` | Create and persist the player's empire |
+
+### Important setup before real registration
+
+The app does not include a bundled database or SMS service. Before real users can register, configure a persistent PostgreSQL database and set `DATABASE_URL` in the EthioDeploy service environment. For PUNNA ID registration, also configure all three Twilio Verify variables. For Google/Facebook, configure Firebase Web App values and the Firebase Admin service account JSON. Never commit `.env` or private provider credentials to GitHub.
+
+The current world map is still a preview; this release does not claim to implement shared multiplayer territories, real-time map synchronization, or the three-day spawn shield.
