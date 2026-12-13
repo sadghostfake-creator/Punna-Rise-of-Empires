@@ -3,14 +3,16 @@ import type { FormEvent } from 'react'
 import {
   ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, Crown, Eye, EyeOff,
   KeyRound, LockKeyhole, Mail, Phone, ShieldCheck, Sparkles, UserRound, X, Map, Crown as CrownIcon,
-  Castle, Swords, ScrollText, FlaskConical, Users, LogOut, Globe2, Compass,
+  Castle, Swords, ScrollText, LogOut, Globe2, Compass,
+  Wheat, Trees, Mountain, Coins, Hammer, Flag, Handshake, ClipboardList, Pickaxe,
+  Landmark, RefreshCw, Clock3,
 } from 'lucide-react'
 import { FacebookAuthProvider, GoogleAuthProvider, getAuth, signInWithPopup } from 'firebase/auth'
 import { initializeApp, getApps } from 'firebase/app'
 
 type ModalMode = 'login' | 'register' | 'otp' | 'reset' | 'resetOtp'
 type Notice = { kind: 'error' | 'success' | 'info'; text: string } | null
-type PlayerProfile = { id: number | string; username: string; displayName: string; phoneVerified: boolean; accountType: 'punna' | 'social'; createdAt: string }
+type PlayerProfile = { id: number | string; username: string; displayName: string; avatar?: string; phoneVerified: boolean; accountType: 'punna' | 'social'; createdAt: string }
 type PlayerEmpire = { id: number | string; empireName: string; emblem: string; government: string; createdAt: string }
 
 const firebaseConfig = {
@@ -35,72 +37,180 @@ function FacebookMark() {
   return <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#1877F2"/><path fill="#fff" d="M22.3 33V21.8h3.8l.57-4.4H22.3v-2.8c0-1.27.35-2.14 2.18-2.14h2.33V8.52c-.4-.05-1.78-.17-3.38-.17-3.35 0-5.64 2.05-5.64 5.81v3.24h-3.8v4.4h3.8V33h4.51Z"/></svg>
 }
 
+type GameTab = 'dashboard' | 'world' | 'empire' | 'resources' | 'alliance' | 'quests' | 'profile'
+type EmpireState = {
+  food: number; wood: number; stone: number; gold: number; population: number; territory: number
+  buildings: Record<string, number>; production: Record<string, number>; lastCollectedAt: string
+}
+type WorldEmpire = { id: number; empireName: string; emblem: string; government: string; rulerName: string; territory: number; population: number; x: number; y: number }
+type Alliance = { id: number; name: string; tag: string; leaderName: string; members: number; role?: string }
+type Quest = { key: string; title: string; description: string; reward: Record<string, number>; completed: boolean; claimed: boolean }
+
+const resourceMeta = [
+  { key: 'food', label: 'Lương thực', icon: Wheat, color: 'resource-food' },
+  { key: 'wood', label: 'Gỗ', icon: Trees, color: 'resource-wood' },
+  { key: 'stone', label: 'Đá', icon: Mountain, color: 'resource-stone' },
+  { key: 'gold', label: 'Vàng', icon: Coins, color: 'resource-gold' },
+] as const
+const buildingMeta = [
+  { key: 'farm', name: 'Nông trại', icon: Wheat, description: 'Tăng sản lượng lương thực +20 mỗi giờ.', cost: { food: 150, wood: 100, stone: 50, gold: 30 } },
+  { key: 'lumbermill', name: 'Xưởng gỗ', icon: Trees, description: 'Tăng sản lượng gỗ +20 mỗi giờ.', cost: { food: 100, wood: 150, stone: 60, gold: 25 } },
+  { key: 'quarry', name: 'Mỏ đá', icon: Pickaxe, description: 'Tăng sản lượng đá +15 mỗi giờ.', cost: { food: 120, wood: 100, stone: 140, gold: 30 } },
+  { key: 'market', name: 'Thương hội', icon: Landmark, description: 'Tăng sản lượng vàng +10 mỗi giờ.', cost: { food: 100, wood: 120, stone: 80, gold: 120 } },
+] as const
+const numberFormat = new Intl.NumberFormat('vi-VN')
+
+async function gameRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, { ...init, credentials: 'include', headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers as Record<string, string> || {}) } })
+  const data = await response.json().catch(() => ({})) as T & { message?: string }
+  if (!response.ok) throw new Error(data.message || 'Không thể hoàn tất thao tác. Vui lòng thử lại.')
+  return data
+}
+
 function WorldScreen({ profile, onLogout }: { profile: PlayerProfile; onLogout: () => void }) {
+  const [player, setPlayer] = useState(profile)
+  const [profileName, setProfileName] = useState(profile.displayName)
+  const [profileAvatar, setProfileAvatar] = useState(profile.avatar || '👑')
+  const [savingProfile, setSavingProfile] = useState(false)
   const [empire, setEmpire] = useState<PlayerEmpire | null>(null)
-  const [empireLoaded, setEmpireLoaded] = useState(false)
+  const [state, setState] = useState<EmpireState | null>(null)
+  const [world, setWorld] = useState<WorldEmpire[]>([])
+  const [alliances, setAlliances] = useState<Alliance[]>([])
+  const [myAlliance, setMyAlliance] = useState<Alliance | null>(null)
+  const [quests, setQuests] = useState<Quest[]>([])
+  const [tab, setTab] = useState<GameTab>('dashboard')
   const [showSetup, setShowSetup] = useState(false)
-  const [savingEmpire, setSavingEmpire] = useState(false)
-  const [tab, setTab] = useState<'world' | 'empire' | 'profile'>('world')
   const [empireName, setEmpireName] = useState('')
   const [government, setGovernment] = useState('Feudal Monarchy')
   const [flag, setFlag] = useState('🏰')
+  const [allianceName, setAllianceName] = useState('')
+  const [allianceTag, setAllianceTag] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState('')
   const [notice, setNotice] = useState('')
+
+  const refreshGame = async () => {
+    const [game, map, allianceList, questList] = await Promise.all([
+      gameRequest<{ state: EmpireState; alliance: Alliance | null }>('/api/game/state'),
+      gameRequest<{ empires: WorldEmpire[] }>('/api/game/world'),
+      gameRequest<{ alliances: Alliance[] }>('/api/game/alliances'),
+      gameRequest<{ quests: Quest[] }>('/api/game/quests'),
+    ])
+    setState(game.state)
+    setMyAlliance(game.alliance)
+    setWorld(map.empires)
+    setAlliances(allianceList.alliances)
+    setQuests(questList.quests)
+  }
 
   useEffect(() => {
     let active = true
-    fetch('/api/game/empire', { credentials: 'include' })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({})) as { empire?: PlayerEmpire | null; message?: string }
-        if (!response.ok) throw new Error(data.message || 'Không thể tải dữ liệu đế quốc từ máy chủ.')
+    gameRequest<{ empire: PlayerEmpire | null }>('/api/game/empire')
+      .then(async data => {
         if (!active) return
-        setEmpire(data.empire || null)
+        setEmpire(data.empire)
         if (!data.empire) setShowSetup(true)
+        else await refreshGame()
       })
-      .catch((error) => { if (active) setNotice(error instanceof Error ? error.message : 'Không thể kết nối máy chủ đế quốc.') })
-      .finally(() => { if (active) setEmpireLoaded(true) })
+      .catch(error => { if (active) setNotice(error instanceof Error ? error.message : 'Không thể tải dữ liệu trò chơi.') })
+      .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
   }, [])
 
   const finishSetup = async () => {
     if (empireName.trim().length < 3) { setNotice('Tên đế quốc cần có ít nhất 3 ký tự.'); return }
-    setSavingEmpire(true)
-    setNotice('')
+    setBusy('setup'); setNotice('')
     try {
-      const response = await fetch('/api/game/empire', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ empireName: empireName.trim(), emblem: flag, government }),
+      const data = await gameRequest<{ empire: PlayerEmpire; message: string }>('/api/game/empire', {
+        method: 'POST', body: JSON.stringify({ empireName: empireName.trim(), emblem: flag, government }),
       })
-      const data = await response.json().catch(() => ({})) as { empire?: PlayerEmpire; message?: string }
-      if (!response.ok) throw new Error(data.message || 'Không thể lưu đế quốc.')
-      if (data.empire) setEmpire(data.empire)
-      setShowSetup(false)
-      setTab('world')
-      setNotice(data.message || 'Đế quốc đã được lưu trên máy chủ.')
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Không thể lưu đế quốc. Hãy thử lại.')
-    } finally { setSavingEmpire(false) }
+      setEmpire(data.empire); setShowSetup(false); setNotice(data.message); await refreshGame()
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Không thể thành lập đế quốc.') }
+    finally { setBusy('') }
   }
+
+  const runAction = async (key: string, path: string, body?: Record<string, unknown>) => {
+    setBusy(key); setNotice('')
+    try {
+      const data = await gameRequest<{ message?: string; state?: EmpireState }>(path, {
+        method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+      if (data.state) setState(data.state)
+      if (data.message) setNotice(data.message)
+      await refreshGame()
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Thao tác thất bại.') }
+    finally { setBusy('') }
+  }
+
+  const createAlliance = async () => {
+    setBusy('alliance-create'); setNotice('')
+    try {
+      const data = await gameRequest<{ message: string }>('/api/game/alliances', { method: 'POST', body: JSON.stringify({ name: allianceName, tag: allianceTag }) })
+      setAllianceName(''); setAllianceTag(''); setNotice(data.message); await refreshGame()
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Không thể tạo liên minh.') }
+    finally { setBusy('') }
+  }
+
+  const saveProfile = async () => {
+    setSavingProfile(true); setNotice('')
+    try {
+      const data = await gameRequest<{ message: string; user: PlayerProfile }>('/api/auth/profile', { method: 'PATCH', body: JSON.stringify({ displayName: profileName, avatar: profileAvatar }) })
+      setPlayer(data.user); setNotice(data.message)
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Không thể cập nhật hồ sơ.') }
+    finally { setSavingProfile(false) }
+  }
+
   const nav = [
+    { id: 'dashboard' as const, label: 'Tổng quan', icon: Compass },
     { id: 'world' as const, label: 'Bản đồ thế giới', icon: Globe2 },
-    { id: 'empire' as const, label: 'Đế quốc của tôi', icon: Castle },
-    { id: 'profile' as const, label: 'Hồ sơ người chơi', icon: UserRound },
+    { id: 'empire' as const, label: 'Đế quốc', icon: Castle },
+    { id: 'resources' as const, label: 'Tài nguyên', icon: Coins },
+    { id: 'alliance' as const, label: 'Liên minh', icon: Handshake },
+    { id: 'quests' as const, label: 'Nhiệm vụ', icon: ClipboardList },
+    { id: 'profile' as const, label: 'Hồ sơ', icon: UserRound },
   ]
+  const formatCost = (cost: Partial<Record<'food' | 'wood' | 'stone' | 'gold', number>>)  => resourceMeta.map(r => `${numberFormat.format(cost[r.key] || 0)} ${r.label.toLowerCase()}`).join(' · ')
+  const canAfford = (cost: Partial<Record<'food' | 'wood' | 'stone' | 'gold', number>>)  => !!state && Object.entries(cost).every(([key, amount]) => state[key as keyof EmpireState] as number >= amount)
+
   return <div className="game-shell">
-    <header className="game-topbar"><div className="game-brand"><span className="game-brand-crest"><CrownIcon size={19}/></span><span>PUNNA <b>RISE OF EMPIRES</b></span></div><div className="game-top-right"><span className="world-live"><i/> WORLD PREVIEW</span><button className="game-user" onClick={() => setTab('profile')}><UserRound size={16}/>{profile.displayName}<ChevronDown size={14}/></button></div></header>
-    <aside className="game-sidebar"><div className="sidebar-caption">THE REALM</div>{nav.map(item => <button key={item.id} className={`side-link ${tab===item.id?'active':''}`} onClick={()=>setTab(item.id)}><item.icon size={17}/>{item.label}</button>)}<div className="sidebar-separator"/><div className="sidebar-caption">COMING SYSTEMS</div><div className="side-disabled"><Swords size={16}/> Quân đội</div><div className="side-disabled"><ScrollText size={16}/> Ngoại giao</div><div className="side-disabled"><FlaskConical size={16}/> Nghiên cứu</div><div className="side-disabled"><Users size={16}/> Dân cư</div><div className="sidebar-bottom"><button className="side-link" onClick={onLogout}><LogOut size={16}/> Đăng xuất</button></div></aside>
+    <header className="game-topbar">
+      <div className="game-brand"><span className="game-brand-crest"><CrownIcon size={19}/></span><span>PUNNA <b>RISE OF EMPIRES</b></span></div>
+      <div className="game-top-right"><span className="world-live"><i/> SHARED WORLD · {world.length} EMPIRES</span><button className="game-user" onClick={() => setTab('profile')}><UserRound size={16}/>{player.displayName}<ChevronDown size={14}/></button></div>
+    </header>
+    <aside className="game-sidebar"><div className="sidebar-caption">THE REALM</div>{nav.map(item => <button key={item.id} className={`side-link ${tab===item.id?'active':''}`} onClick={()=>setTab(item.id)}><item.icon size={17}/>{item.label}</button>)}<div className="sidebar-separator"/><div className="sidebar-caption">EMPIRE SYSTEMS</div><div className="sidebar-system"><Swords size={15}/> Quân đội · Sắp ra mắt</div><div className="sidebar-system"><ScrollText size={15}/> Ngoại giao · Sắp ra mắt</div><div className="sidebar-bottom"><button className="side-link" onClick={onLogout}><LogOut size={16}/> Đăng xuất</button></div></aside>
     <main className="game-main">
-      {tab==='world' && <>
-        <div className="game-heading"><div><div className="game-eyebrow">ONE SHARED PERSISTENT WORLD</div><h1>Bản đồ thế giới</h1><p>Khám phá địa hình và những vùng lãnh thổ trong thế giới PUNNA.</p></div><div className="world-coordinates"><Compass size={16}/> WORLD MAP · PREVIEW</div></div>
-        <div className="map-frame"><div className="map-toolbar"><span><Map size={15}/> THẾ GIỚI ĐÃ BIẾT</span><span className="map-zoom">−　100%　＋</span></div><div className="world-map-art"><svg viewBox="0 0 1100 650" role="img" aria-label="Bản xem trước bản đồ địa hình PUNNA"><defs><linearGradient id="land" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#53694a"/><stop offset=".55" stopColor="#66734b"/><stop offset="1" stopColor="#394d3e"/></linearGradient><linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#203c49"/><stop offset="1" stopColor="#122832"/></linearGradient><pattern id="forest" width="34" height="30" patternUnits="userSpaceOnUse"><path d="M8 25 15 8 22 25Z" fill="#243d30" opacity=".8"/><path d="M24 28 29 16 34 28Z" fill="#304b36" opacity=".7"/></pattern><pattern id="gridmap" width="55" height="55" patternUnits="userSpaceOnUse"><path d="M55 0H0V55" fill="none" stroke="#d8c99a" strokeOpacity=".07"/></pattern></defs><rect width="1100" height="650" fill="url(#sea)"/><path d="M0 105 110 76 205 95 265 63 362 94 430 70 525 115 604 88 710 125 786 95 878 123 975 85 1100 112V650H0Z" fill="#203b45"/><path d="M-20 174 82 132 170 153 225 122 310 154 390 127 472 166 542 145 613 185 689 154 762 179 846 145 925 176 1007 142 1125 181 1110 535 1045 560 965 536 884 575 807 552 720 590 633 558 545 585 452 555 359 590 270 552 174 575 90 535 -20 560Z" fill="url(#land)" stroke="#a8a078" strokeOpacity=".6" strokeWidth="3"/><path d="M-20 174 82 132 170 153 225 122 310 154 390 127 472 166 542 145 613 185 689 154 762 179 846 145 925 176 1007 142 1125 181 1110 535 1045 560 965 536 884 575 807 552 720 590 633 558 545 585 452 555 359 590 270 552 174 575 90 535 -20 560Z" fill="url(#forest)" opacity=".65"/><path d="M65 205 135 180 195 214 243 190 280 227 235 270 175 264 120 286 73 254Z" fill="#8a8a62" opacity=".8"/><path d="M490 170 548 145 600 179 630 228 595 266 548 247 510 215Z" fill="#a39b72" opacity=".85"/><path d="M785 186 845 160 908 190 930 230 890 267 832 248 800 220Z" fill="#8b9169"/><path d="M330 160Q390 235 355 310T430 440T390 560" fill="none" stroke="#6fa6a2" strokeWidth="13" opacity=".8"/><path d="M700 180Q670 255 735 325T780 485" fill="none" stroke="#75a9a4" strokeWidth="10" opacity=".72"/><path d="M70 350Q180 310 285 350T480 350T680 370T900 345" fill="none" stroke="#c5ad7a" strokeWidth="5" strokeDasharray="12 9" opacity=".65"/><path d="M150 450 215 400 285 420 330 480 275 530 190 515Z" fill="#8b8060" opacity=".8"/><path d="M610 420 680 380 765 415 790 485 735 525 650 505Z" fill="#8c8863" opacity=".85"/><path d="M0 0H1100V650H0Z" fill="url(#gridmap)"/><g fill="#c7c3a1" stroke="#263a31" strokeWidth="3"><path d="m165 165 20-37 21 37-21-10Z"/><path d="m204 181 24-45 25 45-25-12Z"/><path d="m245 168 18-32 19 32-19-9Z"/><path d="m520 165 23-42 24 42-24-11Z"/><path d="m558 183 26-49 27 49-27-13Z"/><path d="m596 195 18-34 20 34-20-10Z"/><path d="m830 172 22-40 23 40-23-11Z"/><path d="m870 190 20-36 21 36-21-10Z"/></g><g fill="#d6bd80" stroke="#352b1c" strokeWidth="2"><circle cx="430" cy="350" r="13"/><circle cx="740" cy="430" r="11"/><circle cx="910" cy="310" r="10"/></g><g fill="#f3dfb0" fontFamily="Georgia" fontSize="18" letterSpacing="3"><text x="390" y="390">THE WESTERN REACH</text><text x="680" y="470">GREENLANDS</text><text x="845" y="285">EASTERN MARCH</text></g></svg><div className="map-compass">N<br/><span>✦</span></div><div className="map-scale">━━━ 100 km</div></div><div className="map-legend"><span><i className="legend-land"/> Địa hình tự nhiên</span><span><i className="legend-water"/> Sông & biển</span><span><i className="legend-road"/> Tuyến đường</span></div></div>
-        <div className="map-bottom-grid"><div className="info-tile"><span className="tile-icon"><Globe2 size={18}/></span><div><b>Thế giới chung</b><small>Một máy chủ cho tất cả người chơi</small></div></div><div className="info-tile"><span className="tile-icon"><Castle size={18}/></span><div><b>{empire?'Đế quốc đã khởi tạo':empireLoaded?'Chưa có đế quốc':'Đang tải dữ liệu...'}</b><small>{empire?empire.empireName:'Hoàn tất thiết lập để bắt đầu'}</small></div></div><div className="info-tile"><span className="tile-icon"><ShieldCheck size={18}/></span><div><b>Trạng thái tài khoản</b><small>Đã đăng nhập · {profile.username}</small></div></div></div>
+      {loading && <div className="content-panel loading-panel"><RefreshCw size={20}/> Đang đồng bộ dữ liệu đế quốc từ máy chủ...</div>}
+      {!loading && !empire && <div className="content-panel empty-state"><Castle size={38}/><h2>Chào mừng đến PUNNA</h2><p>Hãy thành lập đế quốc đầu tiên để tham gia thế giới chung.</p><button className="gold-action" onClick={()=>setShowSetup(true)}>THÀNH LẬP ĐẾ QUỐC <ArrowRight size={16}/></button></div>}
+      {!loading && empire && state && <>
+        {tab === 'dashboard' && <>
+          <div className="game-heading"><div><div className="game-eyebrow">COMMAND CENTER · {empire.government.toUpperCase()}</div><h1>Triều đại của {player.displayName}</h1><p>{empire.emblem} {empire.empireName} · Một thế giới chung, một di sản của riêng anh.</p></div><button className="outline-action" onClick={()=>void refreshGame()}><RefreshCw size={14}/> Đồng bộ</button></div>
+          <div className="resource-grid">{resourceMeta.map(r=>{const Icon=r.icon;return <div className={`resource-card ${r.color}`} key={r.key}><div className="resource-card-top"><span>{r.label}</span><Icon size={19}/></div><strong>{numberFormat.format(state[r.key])}</strong><small>+{numberFormat.format(state.production[r.key] || 0)} / giờ</small></div>})}</div>
+          <div className="dashboard-grid"><section className="content-panel empire-overview"><div className="section-kicker">YOUR EMPIRE</div><div className="empire-banner"><div className="empire-flag">{empire.emblem}</div><div><h2>{empire.empireName}</h2><p>{empire.government} · Đế quốc cấp I</p></div></div><div className="empire-metrics"><div><small>DÂN SỐ</small><b>{numberFormat.format(state.population)}</b></div><div><small>LÃNH THỔ</small><b>{state.territory} vùng</b></div><div><small>CÔNG TRÌNH</small><b>{Object.values(state.buildings).reduce((a,b)=>a+Number(b),0)}</b></div></div><button className="gold-action" onClick={()=>setTab('empire')}>QUẢN LÝ ĐẾ QUỐC <ArrowRight size={15}/></button></section>
+          <section className="content-panel production-panel"><div className="section-kicker">RESOURCE PRODUCTION</div><h2>Thu hoạch sản lượng</h2><p>Tài nguyên được tích lũy theo thời gian, tối đa 24 giờ giữa hai lần thu hoạch.</p><button className="gold-action" disabled={!!busy} onClick={()=>void runAction('collect','/api/game/collect')}><Wheat size={16}/>{busy==='collect'?'ĐANG THU HOẠCH...':'THU HOẠCH NGAY'}</button><div className="production-note"><Clock3 size={14}/> Sản lượng được tính và lưu trên máy chủ.</div></section></div>
+          <section className="content-panel recent-world"><div className="section-heading"><div><div className="section-kicker">THE SHARED WORLD</div><h2>Các đế quốc trong thế giới</h2></div><button className="text-action" onClick={()=>setTab('world')}>Xem bản đồ <ArrowRight size={14}/></button></div><div className="world-mini-list">{world.slice(0,4).map(item=><div key={item.id}><span>{item.emblem}</span><b>{item.empireName}</b><small>{item.rulerName || 'Người cai trị'} · {item.territory || 1} vùng</small></div>)}</div></section>
+        </>}
+
+        {tab === 'world' && <>
+          <div className="game-heading"><div><div className="game-eyebrow">ONE SHARED PERSISTENT WORLD</div><h1>Bản đồ thế giới</h1><p>Những đế quốc được thành lập sẽ xuất hiện trên bản đồ chung.</p></div><div className="world-coordinates"><Globe2 size={16}/> PUNNA WORLD · {world.length} EMPIRES</div></div>
+          <div className="map-frame"><div className="map-toolbar"><span><Map size={15}/> BẢN ĐỒ THẾ GIỚI ĐANG HOẠT ĐỘNG</span><span className="map-zoom">WORLD 01</span></div><div className="world-map-art live-world-map"><svg viewBox="0 0 1100 650" role="img" aria-label="Bản đồ thế giới PUNNA"><defs><linearGradient id="liveLand" x1="0" y1="0" x2="1" y2="1"><stop stopColor="#53694a"/><stop offset=".55" stopColor="#66734b"/><stop offset="1" stopColor="#394d3e"/></linearGradient><linearGradient id="liveSea" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#203c49"/><stop offset="1" stopColor="#122832"/></linearGradient><pattern id="liveGrid" width="55" height="55" patternUnits="userSpaceOnUse"><path d="M55 0H0V55" fill="none" stroke="#d8c99a" strokeOpacity=".09"/></pattern></defs><rect width="1100" height="650" fill="url(#liveSea)"/><path d="M-20 174 82 132 170 153 225 122 310 154 390 127 472 166 542 145 613 185 689 154 762 179 846 145 925 176 1007 142 1125 181 1110 535 1045 560 965 536 884 575 807 552 720 590 633 558 545 585 452 555 359 590 270 552 174 575 90 535 -20 560Z" fill="url(#liveLand)" stroke="#a8a078" strokeOpacity=".7" strokeWidth="3"/><path d="M-20 174 82 132 170 153 225 122 310 154 390 127 472 166 542 145 613 185 689 154 762 179 846 145 925 176 1007 142 1125 181 1110 535 1045 560 965 536 884 575 807 552 720 590 633 558 545 585 452 555 359 590 270 552 174 575 90 535 -20 560Z" fill="url(#liveGrid)"/><path d="M330 160Q390 235 355 310T430 440T390 560M700 180Q670 255 735 325T780 485" fill="none" stroke="#75a9a4" strokeWidth="12" opacity=".7"/></svg>
+            {world.map(item=><div className={`world-pin ${String(item.id)===String(empire.id)?'my-world-pin':''}`} key={item.id} style={{left:`${item.x}%`,top:`${item.y}%`}} title={`${item.empireName} — ${item.rulerName || 'Ruler'}`}><span>{item.emblem}</span><small>{item.empireName}</small></div>)}
+            <div className="map-compass">N<br/><span>✦</span></div><div className="map-scale">━━━ WORLD 01</div></div><div className="map-legend"><span><i className="legend-land"/> Địa hình</span><span><i className="legend-water"/> Sông & biển</span><span><i className="legend-road"/> Đường giao thương</span></div></div>
+          <section className="content-panel world-directory"><div className="section-kicker">REALM DIRECTORY</div><h2>Các đế quốc đã thành lập</h2>{world.length===0?<p>Chưa có đế quốc nào trong thế giới.</p>:<div className="directory-list">{world.map(item=><div key={item.id}><span className="directory-emblem">{item.emblem}</span><div><b>{item.empireName} {String(item.id)===String(empire.id)?'(Của anh)':''}</b><small>{item.rulerName || 'Người cai trị'} · {item.government}</small></div><span className="directory-territory">{item.territory || 1} vùng</span></div>)}</div>}</section>
+        </>}
+
+        {tab === 'empire' && <div className="content-panel"><div className="section-kicker">YOUR REALM · GOVERNANCE</div><h1>Quản lý đế quốc</h1><div className="empire-banner"><div className="empire-flag">{empire.emblem}</div><div><h2>{empire.empireName}</h2><p>{empire.government} · Thành lập {new Date(empire.createdAt).toLocaleDateString('vi-VN')}</p></div></div><div className="empire-metrics"><div><small>DÂN SỐ</small><b>{numberFormat.format(state.population)}</b></div><div><small>LÃNH THỔ</small><b>{state.territory} vùng</b></div><div><small>CÔNG TRÌNH</small><b>{Object.values(state.buildings).reduce((a,b)=>a+Number(b),0)}</b></div></div><div className="section-heading"><div><div className="section-kicker">TERRITORIAL EXPANSION</div><h2>Mở rộng biên cương</h2></div></div><p className="muted-copy">Mở rộng thêm một vùng lãnh thổ và tăng dân số định cư. Chi phí: 500 lương thực · 450 gỗ · 400 đá · 250 vàng.</p><button className="gold-action" disabled={!!busy || !canAfford({food:500,wood:450,stone:400,gold:250})} onClick={()=>void runAction('expand','/api/game/expand')}><Flag size={16}/>{busy==='expand'?'ĐANG MỞ RỘNG...':'MỞ RỘNG LÃNH THỔ'}</button>{!canAfford({food:500,wood:450,stone:400,gold:250})&&<small className="requirement-note">Cần tích lũy đủ tài nguyên trước khi mở rộng.</small>}</div>}
+
+        {tab === 'resources' && <><div className="game-heading"><div><div className="game-eyebrow">ECONOMY & PRODUCTION</div><h1>Tài nguyên và công trình</h1><p>Quản lý kho dự trữ và phát triển nền kinh tế đế quốc.</p></div><button className="outline-action" disabled={!!busy} onClick={()=>void runAction('collect','/api/game/collect')}><RefreshCw size={14}/> Thu hoạch</button></div><div className="resource-grid">{resourceMeta.map(r=>{const Icon=r.icon;return <div className={`resource-card ${r.color}`} key={r.key}><div className="resource-card-top"><span>{r.label}</span><Icon size={19}/></div><strong>{numberFormat.format(state[r.key])}</strong><small>+{numberFormat.format(state.production[r.key] || 0)} / giờ</small></div>})}</div><section className="content-panel building-panel"><div className="section-kicker">CONSTRUCTION</div><h2>Xây dựng công trình</h2><div className="building-grid">{buildingMeta.map(b=>{const Icon=b.icon;const count=Number(state.buildings[b.key]||0);return <article className="building-card" key={b.key}><div className="building-card-head"><span><Icon size={20}/></span><small>ĐÃ XÂY: {count}</small></div><h3>{b.name}</h3><p>{b.description}</p><div className="building-cost">{formatCost(b.cost)}</div><button className="gold-action" disabled={!!busy || !canAfford(b.cost)} onClick={()=>void runAction(`build-${b.key}`,'/api/game/build',{building:b.key})}>{busy===`build-${b.key}`?'ĐANG XÂY...':'XÂY DỰNG'} <Hammer size={14}/></button></article>})}</div></section></>}
+
+        {tab === 'alliance' && <div className="content-panel alliance-panel"><div className="section-kicker">DIPLOMACY & COOPERATION</div><h1>Liên minh</h1><p className="muted-copy">Hợp tác với những người cai trị khác trong cùng thế giới PUNNA.</p>{myAlliance?<div className="alliance-current"><div className="alliance-crest"><Handshake size={27}/></div><div><small>LIÊN MINH CỦA ANH</small><h2>{myAlliance.name} <span>[{myAlliance.tag}]</span></h2><p>{myAlliance.members} thành viên · Vai trò: {myAlliance.role==='leader'?'Thủ lĩnh':'Thành viên'}</p></div>{myAlliance.role!=='leader'&&<button className="outline-action danger-action" onClick={()=>void runAction('leave-alliance','/api/game/alliances/leave')}>Rời liên minh</button>}</div>:<><div className="alliance-create"><h2>Thành lập liên minh</h2><div className="alliance-form"><label>TÊN LIÊN MINH<input value={allianceName} onChange={e=>setAllianceName(e.target.value)} placeholder="Ví dụ: Hội đồng phương Đông" maxLength={40}/></label><label>TAG (2–5 KÝ TỰ)<input value={allianceTag} onChange={e=>setAllianceTag(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,''))} placeholder="PUNNA" maxLength={5}/></label><button className="gold-action" disabled={!!busy || allianceName.trim().length<3 || allianceTag.length<2} onClick={()=>void createAlliance()}>{busy==='alliance-create'?'ĐANG TẠO...':'TẠO LIÊN MINH'} <ArrowRight size={14}/></button></div></div><div className="section-heading"><div><div className="section-kicker">OPEN ALLIANCES</div><h2>Liên minh đang tuyển thành viên</h2></div></div><div className="directory-list">{alliances.length===0?<p>Chưa có liên minh nào. Anh có thể là người đầu tiên thành lập.</p>:alliances.map(a=><div key={a.id}><span className="alliance-tag">{a.tag}</span><div><b>{a.name}</b><small>Thủ lĩnh: {a.leaderName || 'Người chơi'} · {a.members} thành viên</small></div><button className="small-action" disabled={!!busy} onClick={()=>void runAction(`join-${a.id}`,'/api/game/alliances/join',{allianceId:a.id})}>Gia nhập</button></div>)}</div></>}</div>}
+
+        {tab === 'quests' && <div className="content-panel quest-panel"><div className="section-kicker">DAILY OBJECTIVES</div><h1>Nhiệm vụ hằng ngày</h1><p className="muted-copy">Hoàn thành hoạt động trong đế quốc để nhận tài nguyên thưởng. Nhiệm vụ làm mới theo ngày của máy chủ.</p><div className="quest-list">{quests.map(q=><article className={`quest-card ${q.claimed?'quest-claimed':''}`} key={q.key}><div className="quest-icon"><ClipboardList size={20}/></div><div className="quest-info"><h3>{q.title}</h3><p>{q.description}</p><small>Thưởng: {formatCost(q.reward)}</small></div><div className="quest-action">{q.claimed?<span className="claimed-label"><CheckCircle2 size={15}/> Đã nhận</span>:<button className="small-action" disabled={!q.completed || !!busy} onClick={()=>void runAction(`quest-${q.key}`,'/api/game/quests/claim',{key:q.key})}>{busy===`quest-${q.key}`?'...':'Nhận thưởng'}</button>}</div></article>)}</div></div>}
+
+        {tab === 'profile' && <div className="content-panel"><div className="section-kicker">PLAYER IDENTITY</div><h1>Hồ sơ người chơi</h1><div className="profile-hero"><div className="profile-avatar profile-avatar-emoji">{player.avatar || '👑'}</div><div><h2>{player.displayName}</h2><p>{player.accountType === 'punna' ? 'PUNNA ID' : 'TÀI KHOẢN MẠNG XÃ HỘI'} · {player.username}</p><span className="profile-verified"><ShieldCheck size={14}/> Tài khoản đã xác thực</span></div></div><div className="profile-details"><div><small>ID NGƯỜI CHƠI</small><b>#{player.id}</b></div><div><small>NGÀY THAM GIA</small><b>{new Date(player.createdAt).toLocaleDateString('vi-VN')}</b></div><div><small>LOẠI TÀI KHOẢN</small><b>{player.accountType==='punna'?'PUNNA ID':'Tài khoản mạng xã hội'}</b></div><div><small>ĐẾ QUỐC</small><b>{empire.empireName}</b></div></div><div className="profile-editor"><label>TÊN HIỂN THỊ<input value={profileName} onChange={e=>setProfileName(e.target.value)} maxLength={24}/></label><label>CHỌN HUY HIỆU ĐẠI DIỆN<div className="avatar-options">{['👑','🦁','🐉','🦅','🛡️','⚔️','🏰','🐺'].map(a=><button key={a} className={profileAvatar===a?'selected':''} onClick={()=>setProfileAvatar(a)}>{a}</button>)}</div></label><button className="gold-action" disabled={savingProfile || profileName.trim().length<2} onClick={()=>void saveProfile()}>{savingProfile?'ĐANG LƯU...':'LƯU HỒ SƠ'} <CheckCircle2 size={15}/></button></div><div className="profile-note">Tiến trình, tài nguyên, công trình, lãnh thổ và liên minh của anh được lưu trên máy chủ theo tài khoản.</div><button className="logout-action" onClick={onLogout}><LogOut size={16}/> ĐĂNG XUẤT</button></div>}
       </>}
-      {tab==='empire' && <div className="content-panel"><div className="game-eyebrow">YOUR REALM</div><h1>Đế quốc của tôi</h1>{empire?<><div className="empire-banner"><div className="empire-flag">{empire.emblem}</div><div><h2>{empire.empireName}</h2><p>{empire.government} · Giai đoạn khởi đầu</p></div></div><div className="empty-state-grid"><div><b>Chưa có lãnh thổ</b><small>Dữ liệu lãnh thổ sẽ được kết nối với máy chủ thế giới.</small></div><div><b>Chưa có dân số</b><small>Dân cư sẽ được tạo khi hệ thống khởi tạo lãnh thổ hoạt động.</small></div><div><b>Chưa có công trình</b><small>Người chơi sẽ tự xây dựng khu định cư.</small></div></div></>:<div className="empty-state"><Castle size={35}/><h2>Chưa thành lập đế quốc</h2><p>Hoàn tất bước khởi tạo để chọn tên và thể chế cho đế quốc của anh.</p><button className="gold-action" onClick={()=>setShowSetup(true)}>THÀNH LẬP ĐẾ QUỐC</button></div>}</div>}
-      {tab==='profile' && <div className="content-panel"><div className="game-eyebrow">PLAYER IDENTITY</div><h1>Hồ sơ người chơi</h1><div className="profile-hero"><div className="profile-avatar"><UserRound size={34}/></div><div><h2>{profile.displayName}</h2><p>{profile.accountType === 'punna' ? 'PUNNA ID' : 'TÀI KHOẢN MẠNG XÃ HỘI'} · {profile.username}</p><span className="profile-verified"><ShieldCheck size={14}/> Tài khoản đã xác thực</span></div></div><div className="profile-details"><div><small>ID NGƯỜI CHƠI</small><b>#{profile.id}</b></div><div><small>NGÀY THAM GIA</small><b>{new Date(profile.createdAt).toLocaleDateString('vi-VN')}</b></div><div><small>LOẠI TÀI KHOẢN</small><b>{profile.accountType==='punna'?'PUNNA ID':'Tài khoản mạng xã hội'}</b></div><div><small>TRẠNG THÁI</small><b>Đang hoạt động</b></div></div><div className="profile-note">Các thao tác liên kết Google/Facebook, đổi mật khẩu và quản lý số điện thoại sẽ được mở rộng trong phần cài đặt tài khoản.</div><button className="logout-action" onClick={onLogout}><LogOut size={16}/> ĐĂNG XUẤT</button></div>}
       {notice && <div className="game-toast">{notice}</div>}
     </main>
-    {showSetup && <div className="setup-overlay"><section className="setup-card"><div className="setup-crest"><CrownIcon size={27}/></div><div className="game-eyebrow">A NEW LEGACY BEGINS</div><h2>Thành lập đế quốc</h2><p>Trước khi bước vào thế giới, hãy đặt nền móng cho đế quốc của anh.</p><label>TÊN ĐẾ QUỐC<input value={empireName} onChange={e=>setEmpireName(e.target.value)} placeholder="Ví dụ: Đế quốc PUNNA" maxLength={32}/></label><label>QUỐC KỲ / BIỂU TƯỢNG<div className="flag-options">{['🏰','🦁','🐉','🦅','⚔️','👑'].map(f=><button key={f} className={flag===f?'selected':''} onClick={()=>setFlag(f)}>{f}</button>)}</div></label><label>THỂ CHẾ CHÍNH TRỊ<select value={government} onChange={e=>setGovernment(e.target.value)}><option>Feudal Monarchy</option><option>Aristocratic Republic</option><option>Centralized Empire</option><option>Tribal Confederation</option><option>Theocracy</option><option>Merchant Republic</option></select></label>{notice && <div className="setup-error">{notice}</div>}<button className="gold-action" onClick={() => void finishSetup()} disabled={savingEmpire}>{savingEmpire?'ĐANG LƯU...':'XÁC NHẬN THÀNH LẬP'} <ArrowRight size={16}/></button><small className="setup-disclaimer">Thông tin tên, quốc kỳ và thể chế sẽ được lưu vào cơ sở dữ liệu máy chủ.</small></section></div>}
+    {showSetup && <div className="setup-overlay"><section className="setup-card"><div className="setup-crest"><CrownIcon size={27}/></div><div className="game-eyebrow">A NEW LEGACY BEGINS</div><h2>Thành lập đế quốc</h2><p>Chọn tên, quốc kỳ và thể chế để bắt đầu hành trình trong thế giới PUNNA.</p><label>TÊN ĐẾ QUỐC<input value={empireName} onChange={e=>setEmpireName(e.target.value)} placeholder="Ví dụ: Đế quốc PUNNA" maxLength={40}/></label><label>QUỐC KỲ / BIỂU TƯỢNG<div className="flag-options">{['🏰','🦁','🐉','🦅','⚔️','👑'].map(f=><button key={f} className={flag===f?'selected':''} onClick={()=>setFlag(f)}>{f}</button>)}</div></label><label>THỂ CHẾ CHÍNH TRỊ<select value={government} onChange={e=>setGovernment(e.target.value)}><option>Feudal Monarchy</option><option>Aristocratic Republic</option><option>Centralized Empire</option><option>Tribal Confederation</option><option>Theocracy</option><option>Merchant Republic</option></select></label>{notice && <div className="setup-error">{notice}</div>}<button className="gold-action" onClick={()=>void finishSetup()} disabled={!!busy}>{busy==='setup'?'ĐANG KHỞI TẠO...':'XÁC NHẬN THÀNH LẬP'} <ArrowRight size={16}/></button><small className="setup-disclaimer">Hồ sơ đế quốc và dữ liệu khởi đầu được lưu vào cơ sở dữ liệu máy chủ.</small></section></div>}
   </div>
 }
 
