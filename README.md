@@ -1,59 +1,182 @@
-# PUNNA: RISE OF EMPIRES — Version 0.6
+# PUNNA: RISE OF EMPIRES — Shared World & Empire Systems (0.6.1)
 
-Version 0.6 builds on the exact v0.5 archive after replacing `src/App.tsx` with the standalone `App.tsx` supplied by the project owner.
+Version 0.6 extends the authenticated v0.5 foundation with a persistent shared world, empire economy, territory progression, alliances and daily quests. Existing Google, Facebook and PUNNA ID authentication flows are retained.
 
-## Included in v0.6
+## Included
 
-- Retains Google and Facebook Firebase popup sign-in and PUNNA ID account flows from v0.5.
-- Player profile with server-persisted display name and selectable emblem avatar, Player ID, join date and account type.
-- Empire Dashboard with current economy, population, territory and building overview.
-- Shared world directory and map markers loaded from PostgreSQL-backed empire records (refreshes on login and game actions; not real-time push synchronization).
-- Empire creation with name, emblem and government; one empire per player.
-- Persistent food, wood, stone and gold balances.
-- Server-side timed resource production, capped at 24 hours between harvests.
-- Four buildable economic structures: farm, lumbermill, quarry and market. Costs and production bonuses are validated on the server.
-- Territory expansion with server-side resource costs and population increase.
-- Three daily quests (harvest, build, expand), with server-side completion checks and once-per-day reward claims.
-- Alliance creation, browsing, joining and member leaving. One alliance per player; leaders cannot leave in this release.
-- All game state and rewards are stored in PostgreSQL, not browser localStorage.
+- React + TypeScript + Vite login interface retained from 0.2.
+- Express API served from the same web process and origin as the built frontend.
+- PostgreSQL schema is initialized automatically on server startup.
+- PUNNA ID registration with username, phone, password, and real Twilio Verify SMS OTP.
+- Password hashing with bcryptjs (12 rounds); passwords are never stored in plaintext.
+- PUNNA ID login using username + password.
+- Phone-verified password reset using Twilio Verify.
+- Random server-side session tokens stored only as SHA-256 hashes in PostgreSQL.
+- HttpOnly, SameSite=Lax session cookie; 30-day session expiry.
+- Rate limits on authentication and SMS requests.
+- Google/Facebook Firebase popup login followed by server-side Firebase ID-token verification.
+- Player identity profile endpoint and logout endpoint.
+- Explicitly link Google/Facebook to the currently authenticated PUNNA profile after a fresh provider sign-in.
+- Social accounts are not automatically merged based on matching email addresses.
+- `/api/health` endpoint for service/database health checks.
+- PostgreSQL-backed empire profile: empire name, emblem, government and creation date.
+- Authenticated `GET /api/game/empire` and `POST /api/game/empire` routes.
+- One empire per player account; duplicate empire names are rejected case-insensitively.
+- Empire setup is no longer stored in browser `localStorage`; it is fetched from and saved to PostgreSQL.
 
-## Important implementation boundaries
 
-- The world map is shared through server data but does not use live WebSocket updates; clients refresh the map when entering/reloading the world or after an action.
-- Territory is represented by a server-persisted count per empire and a map marker. Tile-by-tile conquest, combat, diplomacy chat, alliance leadership transfer, army systems, replays and PvP ranking are not part of v0.6.
-- Daily quests use the database server's `CURRENT_DATE` boundary.
-- A successful local TypeScript/JS syntax check is not a substitute for a full dependency-backed production build or live PostgreSQL/Firebase/Twilio integration test.
+## v0.6 gameplay systems
 
-## Required hosting setup
+- Empire command centre with player profile and live world statistics.
+- Shared world map populated from all player empires stored in PostgreSQL. Each empire receives a persistent world coordinate at creation.
+- Server-side empire territory level and population. Territory upgrades consume stored resources and are processed transactionally.
+- Persistent food, wood, stone and gold balances with passive hourly production, including while the player is offline.
+- Daily quests stored per player and date; eligible rewards are claimed once and credited on the server.
+- Alliance creation and joining by invite code; one alliance membership per player.
+- Automatic database migrations create the v0.6 tables and columns on server startup.
 
-This project is a full-stack Node.js web service, not a static-only Vite site. Deploy it with:
+The world map uses a stylized map illustration with live server-backed empire markers. It is not yet a fully zoomable geographic simulation or a real-time movement/warfare system.
 
-- Build command: `npm install && npm run build`
-- Start command: `npm start`
+## Requirements
+
 - Node.js 20.19+ or 22.12+
-- Persistent PostgreSQL database with `DATABASE_URL`
-
-The service must run `server/index.js` so `/api/*` routes, sessions, migrations and persistent game systems are available. A Vite `preview` process or static hosting alone cannot run the Express/PostgreSQL backend.
-
-Configure the existing environment variables from `.env.example` in the hosting dashboard. In particular:
-
-- `DATABASE_URL` (required)
-- `FIREBASE_SERVICE_ACCOUNT_JSON` (required for server-side Google/Facebook token verification)
-- `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID` (frontend Firebase config)
-- Twilio Verify variables for real PUNNA ID phone OTP registration and password reset
-- `NODE_ENV=production`; set `DATABASE_SSL=true` only if required by the database provider
-
-Never commit `.env`, service-account JSON, database credentials, Twilio secrets or other private keys to GitHub.
-
-## Database migration
-
-On server startup, `migrate()` creates the v0.5 account/empire tables plus the v0.6 game-state, events, quest-claim and alliance tables. It also adds the `avatar_emoji` profile column safely for existing databases. Existing v0.5 empire records receive their default v0.6 resource state on their first authenticated game-state request.
+- PostgreSQL database
+- Twilio Verify service for real SMS OTP
+- Firebase project + Firebase Admin service-account credentials for Google/Facebook login
 
 ## Local development
 
-1. `npm install`
-2. Configure `.env` using `.env.example`.
-3. Start the API: `npm start`
-4. In another terminal start Vite: `npm run dev`
+1. Install dependencies:
 
-Vite proxies `/api` to `http://localhost:3000` during development.
+```bash
+npm install
+```
+
+2. Copy `.env.example` to `.env` and fill in the server credentials and four `VITE_FIREBASE_*` web config values. Vite reads the `VITE_*` values from `.env`, while the API server loads the same `.env` file through dotenv.
+
+3. Start the API server in one terminal:
+
+```bash
+npm start
+```
+
+4. Start Vite in another terminal:
+
+```bash
+npm run dev
+```
+
+Vite proxies `/api` requests to `http://localhost:3000`.
+
+## Environment variables
+
+### Required for PUNNA ID + SMS
+
+- `DATABASE_URL`: PostgreSQL connection string.
+- `TWILIO_ACCOUNT_SID`: Twilio account SID.
+- `TWILIO_AUTH_TOKEN`: Twilio auth token. Keep this server-side only.
+- `TWILIO_VERIFY_SERVICE_SID`: Twilio Verify service SID.
+
+Phone numbers must be entered in E.164 international format, for example `+84901234567`.
+
+### Required for Google/Facebook server verification
+
+- `FIREBASE_SERVICE_ACCOUNT_JSON`: complete Firebase Admin service-account JSON as a single-line JSON string. This is a private server secret; never put it in a `VITE_*` variable or commit it to GitHub.
+- `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`: Firebase Web App configuration. These are frontend config values, not Admin credentials.
+
+Enable Google and Facebook in Firebase Authentication. Facebook additionally requires a Meta app and its App ID/Secret configured in Firebase. Add the deployed domain to Firebase Authentication's authorized domains.
+
+### Optional
+
+- `DATABASE_SSL=true` only if required by the PostgreSQL provider.
+- `NODE_ENV=production` enables secure cookies.
+- `PORT` is supplied by the hosting platform; defaults to 3000 locally.
+
+## API routes
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/health` | API/database health |
+| POST | `/api/auth/punna/register/request-otp` | Request real SMS OTP |
+| POST | `/api/auth/punna/register/verify-otp` | Verify OTP and create account |
+| POST | `/api/auth/punna/login` | PUNNA ID login |
+| POST | `/api/auth/punna/password/request-reset-otp` | Request password-recovery SMS |
+| POST | `/api/auth/punna/password/confirm-reset` | Verify OTP and reset password |
+| POST | `/api/auth/social/firebase` | Verify Firebase ID token and sign in/create social profile |
+| POST | `/api/auth/social/link` | Explicitly link Google/Facebook to the current signed-in profile |
+| GET | `/api/auth/me` | Read current signed-in profile |
+| POST | `/api/auth/logout` | Revoke current session |
+
+## EthioDeploy deployment
+
+Deploy as a **Web Service**, not a static site. The Express process serves both the frontend and `/api/*` routes. Do not use `npm run preview` as the production start command: Vite Preview does not start the Express API, so API requests may receive the frontend HTML and trigger JSON parsing errors such as `Unexpected token '<'`.
+
+- Repository branch: `main`
+- Build command: `npm install && npm run build`
+- Start command: `npm start` (required; runs `node server/index.js`)
+- The service listens on the platform-provided `PORT`.
+
+Add the server environment variables in the service's environment settings. Provision a PostgreSQL database separately and set `DATABASE_URL`. Do not place Twilio credentials or Firebase Admin private credentials in source code or `VITE_*` variables.
+
+If the current EthioDeploy service cannot provide a persistent Node.js Web Service or PostgreSQL connectivity, the backend must be hosted on a compatible Node host and the frontend/API routing adjusted. A Vite preview/static deployment alone cannot run this backend.
+
+## Important account-linking note
+
+Google/Facebook sign-in creates or retrieves a PUNNA player profile using the verified Firebase UID. It deliberately does not merge accounts merely because email addresses match. Explicitly linking a previously created PUNNA ID to a social profile is not exposed in this release; it needs a dedicated two-account verification flow before any account data can be merged.
+
+## Not yet included
+
+- Linking PUNNA ID credentials to a social-only profile and merging two pre-existing profiles.
+- Player empire data, world map, multiplayer gameplay.
+- Production security review, monitoring, backups, and SMS abuse/fraud controls beyond basic rate limits.
+
+## Build
+
+```bash
+npm run build
+```
+
+## Version 0.6.1 — Login handoff and API response handling
+
+- After authentication, the landing screen remains visible and the sign-in panel becomes a verified player account card.
+- The account card shows the player name, PUNNA Player ID, username and verification status.
+- The **BẮT ĐẦU** button is the explicit action that enters the shared world.
+- Social login now checks the response content type and reports a clear deployment/API message if HTML is returned instead of JSON.
+- Production must run the Express server using `npm start`; `npm run preview` is not a backend server.
+
+## Version 0.4 — World entry and player screens (updated in 0.5)
+
+After a successful PUNNA ID / Google / Facebook authentication, the app now routes to an authenticated game shell instead of leaving the player on the login card. The shell includes:
+
+- A stylized world-map preview as the first screen after sign-in.
+- A first-time empire setup dialog for empire name, emblem and government type.
+- Separate navigation for World Map, My Empire and Player Profile.
+- A player profile view with account identity and basic account status.
+- A sign-out action from the authenticated shell.
+
+### Important implementation boundary
+
+The map is currently a front-end visual preview, not a live multiplayer map. Empire setup is now stored in PostgreSQL and tied to the authenticated player account. On login, the app retrieves the saved empire from the server; a new player is prompted to create one, and a returning player sees the saved name, emblem and government. This does not yet allocate a real server-side territory, synchronize a live world map, or enforce the three-day protection rule. The map remains a visual preview and population/building/territory values remain placeholders.
+
+
+## Version 0.5 — Persistent player and empire data
+
+### What is persistent
+
+- PUNNA ID account: username, verified phone number, bcrypt password hash and account creation date in PostgreSQL.
+- Social account identity: verified Firebase UID and provider mapping in PostgreSQL.
+- Login session: server-side hashed session token in PostgreSQL; browser receives only an HttpOnly cookie.
+- Player empire: one empire per account, including name, emblem and government, in PostgreSQL.
+
+### New API routes
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/game/empire` | Retrieve the signed-in player's saved empire |
+| POST | `/api/game/empire` | Create and persist the player's empire |
+
+### Important setup before real registration
+
+The app does not include a bundled database or SMS service. Before real users can register, configure a persistent PostgreSQL database and set `DATABASE_URL` in the EthioDeploy service environment. For PUNNA ID registration, also configure all three Twilio Verify variables. For Google/Facebook, configure Firebase Web App values and the Firebase Admin service account JSON. Never commit `.env` or private provider credentials to GitHub.
+
+The current world map is still a preview; this release does not claim to implement shared multiplayer territories, real-time map synchronization, or the three-day spawn shield.

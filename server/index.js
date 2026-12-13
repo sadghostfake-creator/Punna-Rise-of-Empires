@@ -48,7 +48,6 @@ const publicUser = (row) => ({
   id: row.id,
   username: row.username,
   displayName: row.display_name || row.username,
-  avatar: row.avatar_emoji || '👑',
   phoneVerified: Boolean(row.phone_verified),
   accountType: row.firebase_uid ? 'social' : 'punna',
   createdAt: row.created_at,
@@ -66,7 +65,6 @@ async function migrate() {
       display_name VARCHAR(100),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
-    ALTER TABLE punna_users ADD COLUMN IF NOT EXISTS avatar_emoji VARCHAR(8) NOT NULL DEFAULT '👑';
     CREATE TABLE IF NOT EXISTS punna_pending_registrations (
       id BIGSERIAL PRIMARY KEY,
       username VARCHAR(24) NOT NULL,
@@ -111,36 +109,21 @@ async function migrate() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE UNIQUE INDEX IF NOT EXISTS punna_empires_name_unique_idx ON punna_empires (LOWER(empire_name));
-    CREATE TABLE IF NOT EXISTS punna_empire_state (
-      user_id BIGINT PRIMARY KEY REFERENCES punna_users(id) ON DELETE CASCADE,
-      food BIGINT NOT NULL DEFAULT 500,
-      wood BIGINT NOT NULL DEFAULT 500,
-      stone BIGINT NOT NULL DEFAULT 300,
-      gold BIGINT NOT NULL DEFAULT 200,
-      population INTEGER NOT NULL DEFAULT 100,
-      territory INTEGER NOT NULL DEFAULT 1,
-      buildings JSONB NOT NULL DEFAULT '{"farm":0,"lumbermill":0,"quarry":0,"market":0}'::jsonb,
-      last_collected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE TABLE IF NOT EXISTS punna_game_events (
-      id BIGSERIAL PRIMARY KEY,
-      user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
-      event_key VARCHAR(32) NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    CREATE INDEX IF NOT EXISTS punna_game_events_daily_idx ON punna_game_events(user_id, event_key, created_at);
-    CREATE TABLE IF NOT EXISTS punna_quest_claims (
-      user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
-      quest_key VARCHAR(32) NOT NULL,
-      quest_date DATE NOT NULL DEFAULT CURRENT_DATE,
-      claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      PRIMARY KEY(user_id, quest_key, quest_date)
-    );
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS world_x INTEGER NOT NULL DEFAULT 500;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS world_y INTEGER NOT NULL DEFAULT 320;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS territory_level INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS population BIGINT NOT NULL DEFAULT 1200;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS food BIGINT NOT NULL DEFAULT 1200;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS wood BIGINT NOT NULL DEFAULT 900;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS stone BIGINT NOT NULL DEFAULT 700;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS gold BIGINT NOT NULL DEFAULT 450;
+    ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS last_resource_tick TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    UPDATE punna_empires SET world_x = 120 + MOD(ABS(HASHTEXT(user_id::text)::bigint), 820), world_y = 100 + MOD(ABS(HASHTEXT((user_id::text || ':y'))::bigint), 430) WHERE world_x = 500 AND world_y = 320;
     CREATE TABLE IF NOT EXISTS punna_alliances (
       id BIGSERIAL PRIMARY KEY,
-      name VARCHAR(40) NOT NULL UNIQUE,
+      name VARCHAR(32) NOT NULL UNIQUE,
       tag VARCHAR(5) NOT NULL UNIQUE,
+      join_code VARCHAR(12) NOT NULL UNIQUE,
       leader_user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
@@ -150,6 +133,21 @@ async function migrate() {
       role VARCHAR(12) NOT NULL DEFAULT 'member',
       joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY(alliance_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS punna_quests (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT NOT NULL REFERENCES punna_users(id) ON DELETE CASCADE,
+      quest_key VARCHAR(40) NOT NULL,
+      title VARCHAR(80) NOT NULL,
+      description VARCHAR(180) NOT NULL,
+      reward_food INTEGER NOT NULL DEFAULT 0,
+      reward_wood INTEGER NOT NULL DEFAULT 0,
+      reward_stone INTEGER NOT NULL DEFAULT 0,
+      reward_gold INTEGER NOT NULL DEFAULT 0,
+      claimed BOOLEAN NOT NULL DEFAULT FALSE,
+      quest_date DATE NOT NULL DEFAULT CURRENT_DATE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(user_id, quest_key, quest_date)
     );
   `)
   await pool.query('DELETE FROM punna_pending_registrations WHERE expires_at < NOW()')
@@ -462,18 +460,6 @@ app.post('/api/auth/social/link', authLimiter, requireSession, async (req, res, 
 
 app.get('/api/auth/me', requireSession, (req, res) => res.json({ user: publicUser(req.user) }))
 
-app.patch('/api/auth/profile', authLimiter, requireSession, async (req, res, next) => {
-  try {
-    const displayName = String(req.body?.displayName || '').trim().replace(/\s+/g, ' ')
-    const avatar = String(req.body?.avatar || '👑')
-    const allowedAvatars = ['👑', '🦁', '🐉', '🦅', '🛡️', '⚔️', '🏰', '🐺']
-    if (displayName.length < 2 || displayName.length > 24) return res.status(400).json({ message: 'Tên hiển thị cần từ 2 đến 24 ký tự.' })
-    if (!allowedAvatars.includes(avatar)) return res.status(400).json({ message: 'Ảnh đại diện không hợp lệ.' })
-    const result = await pool.query('UPDATE punna_users SET display_name=$2, avatar_emoji=$3 WHERE id=$1 RETURNING *', [req.user.id, displayName, avatar])
-    res.json({ message: 'Hồ sơ người chơi đã được cập nhật.', user: publicUser(result.rows[0]) })
-  } catch (error) { next(error) }
-})
-
 // Player empire setup is stored in PostgreSQL, never in browser localStorage.
 app.get('/api/game/empire', requireSession, async (req, res, next) => {
   try {
@@ -508,12 +494,13 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
     const existing = await pool.query('SELECT id FROM punna_empires WHERE user_id = $1 LIMIT 1', [req.user.id])
     if (existing.rowCount) return res.status(409).json({ message: 'Tài khoản này đã thành lập đế quốc.' })
     const result = await pool.query(
-      `INSERT INTO punna_empires(user_id, empire_name, emblem, government)
-       VALUES($1, $2, $3, $4)
+      `INSERT INTO punna_empires(user_id, empire_name, emblem, government, world_x, world_y)
+       VALUES($1, $2, $3, $4,
+         120 + MOD(ABS(HASHTEXT($1::text)::bigint), 820),
+         100 + MOD(ABS(HASHTEXT(($1::text || ':y'))::bigint), 430))
        RETURNING id, empire_name AS "empireName", emblem, government, created_at AS "createdAt"`,
       [req.user.id, empireName, emblem, government],
     )
-    await pool.query('INSERT INTO punna_empire_state(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [req.user.id])
     res.status(201).json({ message: 'Đế quốc đã được lưu vào máy chủ PUNNA.', empire: result.rows[0] })
   } catch (error) {
     if (error.code === '23505') return res.status(409).json({ message: 'Tên đế quốc này đã được sử dụng. Hãy chọn tên khác.' })
@@ -521,221 +508,134 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
   }
 })
 
-// Shared world, persistent resources, construction, territory, quests and alliances.
-const buildingCatalog = {
-  farm: { name: 'Nông trại', cost: { food: 150, wood: 100, stone: 50, gold: 30 }, rate: 'food', gain: 20 },
-  lumbermill: { name: 'Xưởng gỗ', cost: { food: 100, wood: 150, stone: 60, gold: 25 }, rate: 'wood', gain: 20 },
-  quarry: { name: 'Mỏ đá', cost: { food: 120, wood: 100, stone: 140, gold: 30 }, rate: 'stone', gain: 15 },
-  market: { name: 'Thương hội', cost: { food: 100, wood: 120, stone: 80, gold: 120 }, rate: 'gold', gain: 10 },
-}
-const questCatalog = [
-  { key: 'collect', title: 'Thu hoạch tài nguyên', description: 'Thu hoạch sản lượng từ đế quốc ít nhất một lần hôm nay.', reward: { food: 180, wood: 120, stone: 60, gold: 40 } },
-  { key: 'build', title: 'Mở rộng sản xuất', description: 'Xây dựng ít nhất một công trình hôm nay.', reward: { food: 120, wood: 120, stone: 100, gold: 60 } },
-  { key: 'expand', title: 'Mở rộng biên cương', description: 'Mở rộng lãnh thổ ít nhất một lần hôm nay.', reward: { food: 150, wood: 150, stone: 120, gold: 80 } },
+// v0.6 persistent world, resources, alliances and daily quests.
+const QUEST_CATALOG = [
+  { key: 'visit_world', title: 'Khám phá thế giới', description: 'Mở bản đồ thế giới chung.', food: 120, wood: 80, stone: 60, gold: 35 },
+  { key: 'build_legacy', title: 'Củng cố đế quốc', description: 'Nâng cấp lãnh thổ lên cấp 2.', food: 180, wood: 140, stone: 120, gold: 60 },
+  { key: 'join_alliance', title: 'Kết nối đồng minh', description: 'Gia nhập hoặc thành lập một liên minh.', food: 100, wood: 100, stone: 80, gold: 90 },
 ]
 
-async function ensureEmpireState(userId) {
-  await pool.query('INSERT INTO punna_empire_state(user_id) SELECT $1 WHERE EXISTS(SELECT 1 FROM punna_empires WHERE user_id=$1) ON CONFLICT(user_id) DO NOTHING', [userId])
-  const result = await pool.query('SELECT * FROM punna_empire_state WHERE user_id=$1', [userId])
-  return result.rows[0] || null
+async function refreshResources(userId) {
+  await pool.query(`UPDATE punna_empires SET
+    food = LEAST(food + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW()-last_resource_tick))/3600)::bigint * 80), 999999999),
+    wood = LEAST(wood + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW()-last_resource_tick))/3600)::bigint * 55), 999999999),
+    stone = LEAST(stone + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW()-last_resource_tick))/3600)::bigint * 40), 999999999),
+    gold = LEAST(gold + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW()-last_resource_tick))/3600)::bigint * 18), 999999999),
+    last_resource_tick = last_resource_tick + GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW()-last_resource_tick))/3600)) * INTERVAL '1 hour'
+    WHERE user_id = $1`, [userId])
 }
 
-function statePayload(row) {
-  if (!row) return null
-  const buildings = row.buildings || {}
-  return {
-    food: Number(row.food), wood: Number(row.wood), stone: Number(row.stone), gold: Number(row.gold),
-    population: Number(row.population), territory: Number(row.territory), buildings,
-    production: {
-      food: 60 + Number(buildings.farm || 0) * 20,
-      wood: 45 + Number(buildings.lumbermill || 0) * 20,
-      stone: 25 + Number(buildings.quarry || 0) * 15,
-      gold: 12 + Number(buildings.market || 0) * 10,
-    },
-    lastCollectedAt: row.last_collected_at,
+async function ensureDailyQuests(userId) {
+  for (const q of QUEST_CATALOG) {
+    await pool.query(`INSERT INTO punna_quests(user_id, quest_key, title, description, reward_food, reward_wood, reward_stone, reward_gold)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(user_id, quest_key, quest_date) DO NOTHING`,
+      [userId, q.key, q.title, q.description, q.food, q.wood, q.stone, q.gold])
   }
 }
 
 app.get('/api/game/state', requireSession, async (req, res, next) => {
   try {
-    const empire = await pool.query('SELECT id FROM punna_empires WHERE user_id=$1', [req.user.id])
-    if (!empire.rowCount) return res.status(409).json({ message: 'Hãy thành lập đế quốc trước.' })
-    const state = await ensureEmpireState(req.user.id)
-    const alliance = await pool.query(
-      `SELECT a.id, a.name, a.tag, m.role,
-        (SELECT COUNT(*)::int FROM punna_alliance_members am WHERE am.alliance_id=a.id) AS members
-       FROM punna_alliance_members m JOIN punna_alliances a ON a.id=m.alliance_id WHERE m.user_id=$1`, [req.user.id])
-    res.json({ state: statePayload(state), alliance: alliance.rows[0] || null })
+    await refreshResources(req.user.id)
+    await ensureDailyQuests(req.user.id)
+    const e = await pool.query(`SELECT id, empire_name AS "empireName", emblem, government,
+      created_at AS "createdAt", world_x AS x, world_y AS y, territory_level AS "territoryLevel",
+      population, food, wood, stone, gold FROM punna_empires WHERE user_id=$1`, [req.user.id])
+    const world = await pool.query(`SELECT e.id, e.empire_name AS "empireName", e.emblem,
+      e.world_x AS x, e.world_y AS y, e.territory_level AS "territoryLevel", u.display_name AS "ruler"
+      FROM punna_empires e JOIN punna_users u ON u.id=e.user_id ORDER BY e.created_at ASC LIMIT 250`)
+    const alliance = await pool.query(`SELECT a.id, a.name, a.tag, a.join_code AS "joinCode", m.role,
+      (SELECT COUNT(*)::int FROM punna_alliance_members x WHERE x.alliance_id=a.id) AS members
+      FROM punna_alliance_members m JOIN punna_alliances a ON a.id=m.alliance_id WHERE m.user_id=$1`, [req.user.id])
+    const quests = await pool.query(`SELECT id, quest_key AS "key", title, description,
+      reward_food AS "food", reward_wood AS "wood", reward_stone AS "stone", reward_gold AS "gold", claimed
+      FROM punna_quests WHERE user_id=$1 AND quest_date=CURRENT_DATE ORDER BY id`, [req.user.id])
+    res.json({ empire: e.rows[0] || null, world: world.rows, alliance: alliance.rows[0] || null, quests: quests.rows,
+      economy: { foodRate: 80, woodRate: 55, stoneRate: 40, goldRate: 18 } })
   } catch (error) { next(error) }
 })
 
-app.get('/api/game/world', requireSession, async (_req, res, next) => {
-  try {
-    const result = await pool.query(
-      `SELECT e.id, e.empire_name AS "empireName", e.emblem, e.government,
-        u.display_name AS "rulerName", s.territory, s.population, e.created_at AS "foundedAt"
-       FROM punna_empires e JOIN punna_users u ON u.id=e.user_id
-       LEFT JOIN punna_empire_state s ON s.user_id=e.user_id
-       ORDER BY e.created_at ASC LIMIT 100`)
-    const empires = result.rows.map((row, index) => ({ ...row, x: 12 + ((index * 37 + 13) % 76), y: 18 + ((index * 29 + 17) % 64) }))
-    res.json({ empires, totalEmpires: empires.length, world: 'PUNNA-01' })
-  } catch (error) { next(error) }
-})
-
-app.post('/api/game/collect', authLimiter, requireSession, async (req, res, next) => {
+app.post('/api/game/empire/upgrade', authLimiter, requireSession, async (req, res, next) => {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const locked = await client.query('SELECT * FROM punna_empire_state WHERE user_id=$1 FOR UPDATE', [req.user.id])
-    if (!locked.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Hãy thành lập đế quốc trước.' }) }
-    const row = locked.rows[0]
-    const elapsed = Math.max(0, Math.min(24, (Date.now() - new Date(row.last_collected_at).getTime()) / 3600000))
-    const b = row.buildings || {}
-    const rates = { food: 60 + Number(b.farm || 0) * 20, wood: 45 + Number(b.lumbermill || 0) * 20, stone: 25 + Number(b.quarry || 0) * 15, gold: 12 + Number(b.market || 0) * 10 }
-    const gained = Object.fromEntries(Object.entries(rates).map(([key, rate]) => [key, Math.floor(rate * elapsed)]))
-    const updated = await client.query(
-      `UPDATE punna_empire_state SET food=food+$2, wood=wood+$3, stone=stone+$4, gold=gold+$5,
-       last_collected_at=NOW(), updated_at=NOW() WHERE user_id=$1 RETURNING *`,
-      [req.user.id, gained.food, gained.wood, gained.stone, gained.gold])
-    await client.query("INSERT INTO punna_game_events(user_id,event_key) VALUES($1,'collect')", [req.user.id])
-    await client.query('COMMIT')
-    res.json({ message: `Đã thu hoạch sau ${elapsed.toFixed(1)} giờ.`, gained, state: statePayload(updated.rows[0]) })
-  } catch (error) { await client.query('ROLLBACK'); next(error) }
-  finally { client.release() }
-})
-
-app.post('/api/game/build', authLimiter, requireSession, async (req, res, next) => {
-  const key = String(req.body?.building || '')
-  const definition = buildingCatalog[key]
-  if (!definition) return res.status(400).json({ message: 'Loại công trình không hợp lệ.' })
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const result = await client.query('SELECT * FROM punna_empire_state WHERE user_id=$1 FOR UPDATE', [req.user.id])
-    if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Hãy thành lập đế quốc trước.' }) }
-    const row = result.rows[0], cost = definition.cost
-    for (const resource of Object.keys(cost)) if (Number(row[resource]) < cost[resource]) {
-      await client.query('ROLLBACK')
-      return res.status(400).json({ message: `Không đủ ${resource} để xây ${definition.name}.` })
+    const result = await client.query('SELECT * FROM punna_empires WHERE user_id=$1 FOR UPDATE', [req.user.id])
+    if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Chưa có đế quốc.' }) }
+    const e = result.rows[0]
+    const cost = { food: 300 * e.territory_level, wood: 260 * e.territory_level, stone: 220 * e.territory_level, gold: 120 * e.territory_level }
+    if (e.food < cost.food || e.wood < cost.wood || e.stone < cost.stone || e.gold < cost.gold) {
+      await client.query('ROLLBACK'); return res.status(400).json({ message: 'Tài nguyên chưa đủ để nâng cấp lãnh thổ.' })
     }
-    const buildings = row.buildings || {}
-    buildings[key] = Number(buildings[key] || 0) + 1
-    const updated = await client.query(
-      `UPDATE punna_empire_state SET food=food-$2, wood=wood-$3, stone=stone-$4, gold=gold-$5,
-       buildings=$6::jsonb, updated_at=NOW() WHERE user_id=$1 RETURNING *`,
-      [req.user.id, cost.food, cost.wood, cost.stone, cost.gold, JSON.stringify(buildings)])
-    await client.query("INSERT INTO punna_game_events(user_id,event_key) VALUES($1,'build')", [req.user.id])
-    await client.query('COMMIT')
-    res.json({ message: `Đã xây dựng ${definition.name}.`, state: statePayload(updated.rows[0]) })
-  } catch (error) { await client.query('ROLLBACK'); next(error) }
-  finally { client.release() }
-})
-
-app.post('/api/game/expand', authLimiter, requireSession, async (req, res, next) => {
-  const cost = { food: 500, wood: 450, stone: 400, gold: 250 }
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    const result = await client.query('SELECT * FROM punna_empire_state WHERE user_id=$1 FOR UPDATE', [req.user.id])
-    if (!result.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Hãy thành lập đế quốc trước.' }) }
-    const row = result.rows[0]
-    for (const resource of Object.keys(cost)) if (Number(row[resource]) < cost[resource]) {
-      await client.query('ROLLBACK'); return res.status(400).json({ message: `Không đủ ${resource} để mở rộng lãnh thổ.` })
-    }
-    const updated = await client.query(
-      `UPDATE punna_empire_state SET food=food-$2, wood=wood-$3, stone=stone-$4, gold=gold-$5,
-       territory=territory+1, population=population+25, updated_at=NOW() WHERE user_id=$1 RETURNING *`,
+    const updated = await client.query(`UPDATE punna_empires SET food=food-$2, wood=wood-$3, stone=stone-$4, gold=gold-$5,
+      territory_level=territory_level+1, population=population+350 WHERE user_id=$1
+      RETURNING territory_level AS "territoryLevel", population, food, wood, stone, gold`,
       [req.user.id, cost.food, cost.wood, cost.stone, cost.gold])
-    await client.query("INSERT INTO punna_game_events(user_id,event_key) VALUES($1,'expand')", [req.user.id])
     await client.query('COMMIT')
-    res.json({ message: 'Đã mở rộng thêm một vùng lãnh thổ.', state: statePayload(updated.rows[0]) })
+    res.json({ empire: updated.rows[0], cost, message: 'Lãnh thổ đã được nâng cấp.' })
   } catch (error) { await client.query('ROLLBACK'); next(error) }
   finally { client.release() }
 })
 
-app.get('/api/game/quests', requireSession, async (req, res, next) => {
-  try {
-    const result = await pool.query(
-      `SELECT q.quest_key AS key, EXISTS(
-         SELECT 1 FROM punna_game_events e WHERE e.user_id=$1 AND e.event_key=q.quest_key AND e.created_at::date=CURRENT_DATE
-       ) AS completed, EXISTS(
-         SELECT 1 FROM punna_quest_claims c WHERE c.user_id=$1 AND c.quest_key=q.quest_key AND c.quest_date=CURRENT_DATE
-       ) AS claimed FROM (VALUES ('collect'),('build'),('expand')) q(quest_key)`, [req.user.id])
-    const progress = new Map(result.rows.map(row => [row.key, row]))
-    res.json({ quests: questCatalog.map(q => ({ ...q, completed: Boolean(progress.get(q.key)?.completed), claimed: Boolean(progress.get(q.key)?.claimed) })) })
-  } catch (error) { next(error) }
-})
-
-app.post('/api/game/quests/claim', authLimiter, requireSession, async (req, res, next) => {
-  const key = String(req.body?.key || '')
-  const quest = questCatalog.find(item => item.key === key)
-  if (!quest) return res.status(400).json({ message: 'Nhiệm vụ không hợp lệ.' })
+app.post('/api/game/quests/:id/claim', authLimiter, requireSession, async (req, res, next) => {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const done = await client.query("SELECT 1 FROM punna_game_events WHERE user_id=$1 AND event_key=$2 AND created_at::date=CURRENT_DATE LIMIT 1", [req.user.id, key])
-    if (!done.rowCount) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Anh chưa hoàn thành nhiệm vụ hôm nay.' }) }
-    const claimed = await client.query('INSERT INTO punna_quest_claims(user_id,quest_key,quest_date) VALUES($1,$2,CURRENT_DATE) ON CONFLICT DO NOTHING RETURNING quest_key', [req.user.id, key])
-    if (!claimed.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Nhiệm vụ này đã nhận thưởng hôm nay.' }) }
-    const reward = quest.reward
-    const state = await client.query(
-      `UPDATE punna_empire_state SET food=food+$2,wood=wood+$3,stone=stone+$4,gold=gold+$5,updated_at=NOW()
-       WHERE user_id=$1 RETURNING *`, [req.user.id, reward.food, reward.wood, reward.stone, reward.gold])
+    const q = await client.query('SELECT * FROM punna_quests WHERE id=$1 AND user_id=$2 AND quest_date=CURRENT_DATE FOR UPDATE', [req.params.id, req.user.id])
+    if (!q.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Không tìm thấy nhiệm vụ hôm nay.' }) }
+    const quest = q.rows[0]
+    if (quest.claimed) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Phần thưởng nhiệm vụ đã được nhận.' }) }
+    if (quest.quest_key === 'build_legacy') {
+      const level = await client.query('SELECT territory_level FROM punna_empires WHERE user_id=$1', [req.user.id])
+      if (!level.rowCount || Number(level.rows[0].territory_level) < 2) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Hãy nâng cấp lãnh thổ lên cấp 2 trước.' }) }
+    }
+    if (quest.quest_key === 'join_alliance') {
+      const member = await client.query('SELECT 1 FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
+      if (!member.rowCount) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Hãy gia nhập hoặc thành lập liên minh trước.' }) }
+    }
+    await client.query(`UPDATE punna_empires SET food=food+$2, wood=wood+$3, stone=stone+$4, gold=gold+$5 WHERE user_id=$1`,
+      [req.user.id, quest.reward_food, quest.reward_wood, quest.reward_stone, quest.reward_gold])
+    await client.query('UPDATE punna_quests SET claimed=TRUE WHERE id=$1', [quest.id])
     await client.query('COMMIT')
-    res.json({ message: 'Đã nhận phần thưởng nhiệm vụ.', state: statePayload(state.rows[0]) })
+    res.json({ message: 'Đã nhận phần thưởng nhiệm vụ.' })
   } catch (error) { await client.query('ROLLBACK'); next(error) }
   finally { client.release() }
 })
 
-app.get('/api/game/alliances', requireSession, async (_req, res, next) => {
-  try {
-    const result = await pool.query(
-      `SELECT a.id,a.name,a.tag,u.display_name AS "leaderName",COUNT(m.user_id)::int AS members
-       FROM punna_alliances a JOIN punna_users u ON u.id=a.leader_user_id
-       LEFT JOIN punna_alliance_members m ON m.alliance_id=a.id
-       GROUP BY a.id,u.display_name ORDER BY members DESC,a.created_at ASC LIMIT 30`)
-    res.json({ alliances: result.rows })
-  } catch (error) { next(error) }
-})
-
-app.post('/api/game/alliances', authLimiter, requireSession, async (req, res, next) => {
+app.post('/api/game/alliance/create', authLimiter, requireSession, async (req, res, next) => {
   const name = String(req.body?.name || '').trim().replace(/\s+/g, ' ')
   const tag = String(req.body?.tag || '').trim().toUpperCase()
-  if (name.length < 3 || name.length > 40 || !/^[A-Z0-9]{2,5}$/.test(tag)) return res.status(400).json({ message: 'Tên liên minh cần 3–40 ký tự và thẻ tag gồm 2–5 chữ/số.' })
+  if (name.length < 3 || name.length > 32 || !/^[A-Z0-9]{2,5}$/.test(tag)) return res.status(400).json({ message: 'Tên liên minh cần 3–32 ký tự; thẻ liên minh gồm 2–5 chữ hoặc số.' })
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const exists = await client.query('SELECT 1 FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
-    if (exists.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Anh đã là thành viên của một liên minh.' }) }
-    const created = await client.query('INSERT INTO punna_alliances(name,tag,leader_user_id) VALUES($1,$2,$3) RETURNING id,name,tag', [name,tag,req.user.id])
-    await client.query("INSERT INTO punna_alliance_members(alliance_id,user_id,role) VALUES($1,$2,'leader')", [created.rows[0].id,req.user.id])
+    const empire = await client.query('SELECT id FROM punna_empires WHERE user_id=$1', [req.user.id])
+    if (!empire.rowCount) { await client.query('ROLLBACK'); return res.status(400).json({ message: 'Hãy thành lập đế quốc trước.' }) }
+    const existing = await client.query('SELECT 1 FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
+    if (existing.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Anh đã thuộc một liên minh.' }) }
+    const code = randomBytes(4).toString('hex').toUpperCase()
+    const a = await client.query(`INSERT INTO punna_alliances(name,tag,join_code,leader_user_id) VALUES($1,$2,$3,$4) RETURNING id,name,tag,join_code AS "joinCode"`, [name,tag,code,req.user.id])
+    await client.query(`INSERT INTO punna_alliance_members(alliance_id,user_id,role) VALUES($1,$2,'leader')`, [a.rows[0].id,req.user.id])
     await client.query('COMMIT')
-    res.status(201).json({ message: 'Liên minh đã được thành lập.', alliance: created.rows[0] })
-  } catch (error) { await client.query('ROLLBACK'); if (error.code==='23505') return res.status(409).json({message:'Tên hoặc tag liên minh đã được sử dụng.'}); next(error) }
+    res.status(201).json({ alliance: { ...a.rows[0], role:'leader', members:1 }, message:'Liên minh đã được thành lập.' })
+  } catch (error) { await client.query('ROLLBACK'); if (error.code==='23505') return res.status(409).json({message:'Tên hoặc thẻ liên minh đã được sử dụng.'}); next(error) }
   finally { client.release() }
 })
 
-app.post('/api/game/alliances/join', authLimiter, requireSession, async (req, res, next) => {
-  const allianceId = Number(req.body?.allianceId)
-  if (!Number.isSafeInteger(allianceId) || allianceId < 1) return res.status(400).json({ message: 'Liên minh không hợp lệ.' })
+app.post('/api/game/alliance/join', authLimiter, requireSession, async (req, res, next) => {
+  const code = String(req.body?.joinCode || '').trim().toUpperCase()
+  const client = await pool.connect()
   try {
-    const current = await pool.query('SELECT 1 FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
-    if (current.rowCount) return res.status(409).json({ message: 'Anh đã tham gia một liên minh.' })
-    const alliance = await pool.query('SELECT id FROM punna_alliances WHERE id=$1', [allianceId])
-    if (!alliance.rowCount) return res.status(404).json({ message: 'Không tìm thấy liên minh.' })
-    await pool.query("INSERT INTO punna_alliance_members(alliance_id,user_id,role) VALUES($1,$2,'member')", [allianceId,req.user.id])
-    res.json({ message: 'Đã gia nhập liên minh.' })
-  } catch (error) { if (error.code==='23505') return res.status(409).json({message:'Anh đã tham gia một liên minh.'}); next(error) }
-})
-
-app.post('/api/game/alliances/leave', authLimiter, requireSession, async (req, res, next) => {
-  try {
-    const membership = await pool.query('SELECT alliance_id,role FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
-    if (!membership.rowCount) return res.status(404).json({ message: 'Anh chưa tham gia liên minh nào.' })
-    if (membership.rows[0].role === 'leader') return res.status(409).json({ message: 'Thủ lĩnh cần chuyển quyền lãnh đạo trước khi rời liên minh.' })
-    await pool.query('DELETE FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
-    res.json({ message: 'Đã rời liên minh.' })
-  } catch (error) { next(error) }
+    await client.query('BEGIN')
+    const e = await client.query('SELECT id FROM punna_empires WHERE user_id=$1', [req.user.id])
+    if (!e.rowCount) { await client.query('ROLLBACK'); return res.status(400).json({message:'Hãy thành lập đế quốc trước.'}) }
+    const existing = await client.query('SELECT 1 FROM punna_alliance_members WHERE user_id=$1', [req.user.id])
+    if (existing.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({message:'Anh đã thuộc một liên minh.'}) }
+    const a = await client.query('SELECT id,name,tag,join_code AS "joinCode" FROM punna_alliances WHERE join_code=$1', [code])
+    if (!a.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({message:'Mã gia nhập không hợp lệ.'}) }
+    await client.query(`INSERT INTO punna_alliance_members(alliance_id,user_id,role) VALUES($1,$2,'member')`, [a.rows[0].id,req.user.id])
+    await client.query('COMMIT')
+    res.json({alliance:{...a.rows[0],role:'member'},message:`Đã gia nhập ${a.rows[0].name}.`})
+  } catch (error) { await client.query('ROLLBACK'); next(error) }
+  finally { client.release() }
 })
 
 app.post('/api/auth/logout', async (req, res, next) => {
