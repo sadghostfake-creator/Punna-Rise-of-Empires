@@ -1,3 +1,12 @@
+## v0.7 — Empire Creation & Customization
+
+- Added an in-game Vietnamese / English language switch.
+- Expanded the empire founding window for desktop and mobile layouts.
+- Added a custom flag editor with three silhouettes, a symbol library, preset colors, and custom color pickers.
+- Added detail panels for all six government systems, including descriptions, benefits, privileges, and trade-offs.
+- Stores custom flag designs in the existing empire emblem field; the server migrates that field to PostgreSQL `TEXT` while preserving existing emoji emblems.
+- Existing Firebase authentication, sessions, world, alliance, quest, and resource APIs are retained.
+
 # PUNNA: RISE OF EMPIRES — Shared World & Empire Systems (0.6.1)
 
 Version 0.6 extends the authenticated v0.5 foundation with a persistent shared world, empire economy, territory progression, alliances and daily quests. Existing Google, Facebook and PUNNA ID authentication flows are retained.

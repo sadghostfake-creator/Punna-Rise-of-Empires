@@ -62,3 +62,60 @@
 .signed-in-card{position:relative;display:grid;grid-template-columns:52px 1fr 22px;align-items:center;gap:12px;margin:22px 0 16px;padding:17px;border:1px solid rgba(201,166,107,.42);background:linear-gradient(135deg,rgba(40,38,29,.92),rgba(15,21,18,.96));box-shadow:inset 0 0 28px rgba(0,0,0,.22)}
 .signed-in-avatar{width:50px;height:50px;display:grid;place-items:center;border:1px solid #b9955d;background:linear-gradient(145deg,#55452c,#1a2019);color:#f0d9a8;font:600 22px Cinzel,Georgia,serif}
 .signed-in-identity{min-width:0;display:flex;flex-direction:column;gap:5px}.signed-in-identity b{overflow:hidden;color:#f0e3ca;font:500 15px Cinzel,Georgia,serif;text-overflow:ellipsis;white-space:nowrap}.signed-in-identity span,.signed-in-details span{color:#b69a68;font-size:8px;font-weight:900;letter-spacing:1.3px}.signed-in-check{color:#a9c18f}.signed-in-details{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;padding-top:13px;border-top:1px solid rgba(201,166,107,.2)}.signed-in-details span{align-self:end}.signed-in-details b{color:#e4d5b8;font-size:10px;font-weight:700}.signed-in-start{width:100%;min-height:51px;display:flex;align-items:center;justify-content:center;gap:13px;border:1px solid #e0bd7d;background:linear-gradient(110deg,#d7b777,#a77e43);color:#17140f;font-size:11px;font-weight:1000;letter-spacing:2px;box-shadow:0 8px 24px rgba(0,0,0,.25);transition:filter .2s,transform .2s}.signed-in-start:hover{filter:brightness(1.12);transform:translateY(-1px)}.signed-in-logout{width:100%;min-height:37px;margin-top:9px;display:flex;align-items:center;justify-content:center;gap:8px;border:1px solid rgba(201,166,107,.2);background:rgba(8,10,9,.3);color:#b8ad99;font-size:8px;font-weight:900;letter-spacing:1.4px}.signed-in-logout:hover{border-color:rgba(201,166,107,.55);color:#e6d6b8}
+
+/* PUNNA 0.7 — empire founding and heraldry editor */
+.game-language{padding:8px 11px!important;border:1px solid rgba(201,166,107,.3)!important;background:#171b17!important;color:#dfd4c0!important;font-size:9px!important}
+.setup-card-wide{width:min(1180px,97vw);max-height:96vh;padding:28px 30px;text-align:left}
+.setup-header-row{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;padding-bottom:18px;border-bottom:1px solid rgba(201,166,107,.2)}
+.setup-header-row>div:first-child{text-align:center;flex:1}
+.setup-header-row .setup-crest{margin:0 auto 12px}
+.setup-header-row h2{text-align:center}
+.setup-header-row>div>p{text-align:center}
+.setup-language{padding:9px 12px;border:1px solid #75603d;background:#171b17;color:#e3d2ad;font-size:10px;white-space:nowrap}
+.setup-layout{display:grid;grid-template-columns:minmax(320px,.88fr) minmax(420px,1.12fr);gap:25px;padding-top:16px}
+.setup-column{min-width:0}
+.setup-column label{margin:12px 0;color:#c7b58e;font-size:9px}
+.setup-section-label{margin:16px 0 9px;color:#d7b879;font-size:9px;font-weight:900;letter-spacing:1.6px}
+.flag-preview-stage{min-height:145px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;border:1px solid rgba(201,166,107,.25);background:radial-gradient(ellipse at center,#29271f,#121715 75%)}
+.flag-preview-stage>span:last-child{color:#998d72;font-size:8px;font-weight:900;letter-spacing:1.6px}
+.flag-mark{position:relative;width:44px;height:30px;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid rgba(242,222,177,.65);box-shadow:0 3px 9px #0008;color:#fff;font-size:20px;line-height:1}
+.flag-mark i{position:absolute;left:0;right:0;top:0;height:28%;background:var(--flag-secondary);opacity:.95}
+.flag-mark:not(.shape-shield)>:not(i){position:relative;z-index:1;filter:drop-shadow(0 1px 1px #000)}
+.flag-mark.large{width:116px;height:76px;font-size:45px;border-width:2px}
+.flag-mark.large i{height:25%}
+.flag-mark.shape-swallowtail{clip-path:polygon(0 0,100% 0,82% 50%,100% 100%,0 100%)}
+.flag-mark.shape-shield{width:76px;height:88px;clip-path:polygon(0 0,100% 0,92% 68%,50% 100%,8% 68%);border:0}
+.flag-mark.shape-shield.large{width:116px;height:132px}
+.flag-shield-inner{display:grid;place-items:center;width:74%;height:72%;margin-top:-8%;background:var(--flag-secondary);clip-path:polygon(0 0,100% 0,88% 68%,50% 100%,12% 68%);filter:drop-shadow(0 1px 2px #000);font-size:.76em}
+.flag-shape-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:8px}
+.flag-shape-options button{min-height:37px;padding:5px;border:1px solid #5b503a;background:#171b17;color:#c8bea9;font-size:9px}
+.flag-shape-options button.selected,.flag-symbol-options button.selected{border-color:#e0c18a;background:#39301f;box-shadow:0 0 0 1px #b18d5488}
+.flag-symbol-options{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-top:8px}
+.flag-symbol-options button{height:39px;border:1px solid #5b503a;background:#171b17;color:#fff;font-size:20px}
+.flag-color-options{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:8px}
+.flag-color-options button{width:25px;height:25px;border:2px solid #81765f}
+.flag-color-options button.selected{outline:2px solid #f0d49a;outline-offset:2px}
+.flag-color-options input[type=color]{width:37px;height:29px;padding:2px;border:1px solid #786344;background:#171b17}
+.government-intro{margin:0 0 12px;color:#a69c89;font-size:10px;line-height:1.6}
+.government-choice-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.government-choice{display:flex;align-items:center;gap:9px;min-height:58px;padding:8px;border:1px solid rgba(201,166,107,.19);background:#151a17;color:#ddd1ba;text-align:left}
+.government-choice.selected{border-color:#c6a36b;background:linear-gradient(110deg,#39301f,#1c211c);box-shadow:inset 2px 0 #d4b77e}
+.government-choice-icon{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;border:1px solid #6e5938;background:#29251d;font-size:19px}
+.government-choice>span:nth-child(2){min-width:0;flex:1}
+.government-choice b,.government-choice small{display:block}
+.government-choice b{font-size:9px;line-height:1.35}
+.government-choice small{margin-top:3px;color:#8f8879;font-size:7px;line-height:1.3}
+.government-choice>i{color:#d7b879;font-style:normal;font-size:14px}
+.government-detail{display:grid;grid-template-columns:105px minmax(0,1fr);gap:13px;margin-top:12px;padding:13px;border:1px solid rgba(201,166,107,.28);background:linear-gradient(140deg,#22251f,#121715)}
+.government-detail-art{min-height:130px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border:1px solid #665437;background:radial-gradient(circle,#393222,#171b17)}
+.government-detail-art>span{color:#dfc18a;font-family:Georgia,serif;font-size:49px;text-shadow:0 4px 12px #000}
+.government-detail-art small{color:#a99a78;font-size:6px;font-weight:900;letter-spacing:1px;text-align:center}
+.government-detail-copy{min-width:0}
+.government-detail-copy p{margin:5px 0 9px;color:#b4aa97;font-size:9px;line-height:1.6}
+.government-detail-copy h4{margin:10px 0 4px;color:#d8b978;font-size:8px;letter-spacing:1.2px}
+.government-detail-copy ul{margin:4px 0 8px;padding-left:17px;color:#c9bea9;font-size:9px;line-height:1.65}
+.setup-footer{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-top:17px;padding-top:14px;border-top:1px solid rgba(201,166,107,.2)}
+.setup-footer .gold-action{min-width:230px;margin:0}
+.setup-footer .setup-disclaimer{max-width:440px;margin:0}
+@media(max-width:850px){.setup-card-wide{padding:22px 18px}.setup-layout{grid-template-columns:1fr;gap:10px}.government-choice-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.setup-card-wide{max-height:95vh}}
+@media(max-width:520px){.setup-header-row{gap:8px}.setup-language{font-size:8px;padding:7px}.government-choice-grid{grid-template-columns:1fr}.government-detail{grid-template-columns:75px minmax(0,1fr);gap:9px;padding:9px}.government-detail-art>span{font-size:35px}.flag-symbol-options{grid-template-columns:repeat(4,minmax(0,1fr))}.setup-footer{align-items:stretch;flex-direction:column}.setup-footer .gold-action{width:100%;min-width:0}.setup-card-wide{width:100%;padding:18px 13px}.setup-overlay{padding:7px}}

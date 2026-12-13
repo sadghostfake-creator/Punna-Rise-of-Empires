@@ -103,12 +103,13 @@ async function migrate() {
       id BIGSERIAL PRIMARY KEY,
       user_id BIGINT NOT NULL UNIQUE REFERENCES punna_users(id) ON DELETE CASCADE,
       empire_name VARCHAR(40) NOT NULL,
-      emblem VARCHAR(12) NOT NULL DEFAULT '🏰',
+      emblem TEXT NOT NULL DEFAULT '🏰',
       government VARCHAR(40) NOT NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     CREATE UNIQUE INDEX IF NOT EXISTS punna_empires_name_unique_idx ON punna_empires (LOWER(empire_name));
+    ALTER TABLE punna_empires ALTER COLUMN emblem TYPE TEXT;
     ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS world_x INTEGER NOT NULL DEFAULT 500;
     ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS world_y INTEGER NOT NULL DEFAULT 320;
     ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS territory_level INTEGER NOT NULL DEFAULT 1;
@@ -481,14 +482,22 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
       'Feudal Monarchy', 'Aristocratic Republic', 'Centralized Empire',
       'Tribal Confederation', 'Theocracy', 'Merchant Republic',
     ]
-    const allowedEmblems = ['🏰', '🦁', '🐉', '🦅', '⚔️', '👑']
+    let flagDesign = null
+    try { flagDesign = JSON.parse(emblem) } catch { /* allow legacy emblem values */ }
     if (empireName.length < 3 || empireName.length > 40) {
       return res.status(400).json({ message: 'Tên đế quốc cần từ 3 đến 40 ký tự.' })
     }
     if (!allowedGovernments.includes(government)) {
       return res.status(400).json({ message: 'Thể chế chính trị không hợp lệ.' })
     }
-    if (!allowedEmblems.includes(emblem)) {
+    if (flagDesign) {
+      const validShapes = ['rectangle', 'swallowtail', 'shield']
+      const validSymbols = ['🦁','🐉','🦅','🏰','👑','⚔️','🛡️','☀️','🌙','⭐','🌳','🔥']
+      const validColor = value => typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+      if (flagDesign.kind !== 'punna-flag' || !validShapes.includes(flagDesign.shape) || !validSymbols.includes(flagDesign.symbol) || !validColor(flagDesign.primary) || !validColor(flagDesign.secondary) || emblem.length > 500) {
+        return res.status(400).json({ message: 'Thiết kế quốc kỳ không hợp lệ.' })
+      }
+    } else if (!['🏰', '🦁', '🐉', '🦅', '⚔️', '👑'].includes(emblem)) {
       return res.status(400).json({ message: 'Biểu tượng đế quốc không hợp lệ.' })
     }
     const existing = await pool.query('SELECT id FROM punna_empires WHERE user_id = $1 LIMIT 1', [req.user.id])
