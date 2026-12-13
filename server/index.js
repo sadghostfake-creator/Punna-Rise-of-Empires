@@ -505,8 +505,8 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
     const result = await pool.query(
       `INSERT INTO punna_empires(user_id, empire_name, emblem, government, world_x, world_y)
        VALUES($1, $2, $3, $4,
-         120 + MOD(ABS(HASHTEXT($1::text)::bigint), 820),
-         100 + MOD(ABS(HASHTEXT(($1::text || ':y'))::bigint), 430))
+         120 + MOD(ABS(HASHTEXT(($1::uuid)::text)::bigint), 820),
+         100 + MOD(ABS(HASHTEXT((($1::uuid)::text || ':y'))::bigint), 430))
        RETURNING id, empire_name AS "empireName", emblem, government, created_at AS "createdAt"`,
       [req.user.id, empireName, emblem, government],
     )
