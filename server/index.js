@@ -502,13 +502,20 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
     }
     const existing = await pool.query('SELECT id FROM punna_empires WHERE user_id = $1 LIMIT 1', [req.user.id])
     if (existing.rowCount) return res.status(409).json({ message: 'Tài khoản này đã thành lập đế quốc.' })
+    // Calculate deterministic map coordinates in JavaScript. Do not reuse the
+    // UUID bind parameter inside SQL expressions: PostgreSQL may infer conflicting
+    // parameter types when the same placeholder is used in overloaded functions.
+    const userIdSeed = [...String(req.user.id)].reduce(
+      (value, char) => (Math.imul(value, 31) + char.charCodeAt(0)) >>> 0,
+      7,
+    )
+    const worldX = 120 + (userIdSeed % 820)
+    const worldY = 100 + ((Math.imul(userIdSeed, 2654435761) >>> 0) % 430)
     const result = await pool.query(
       `INSERT INTO punna_empires(user_id, empire_name, emblem, government, world_x, world_y)
-       VALUES($1, $2, $3, $4,
-         120 + MOD(ABS(HASHTEXT(($1::uuid)::text)::bigint), 820),
-         100 + MOD(ABS(HASHTEXT((($1::uuid)::text || ':y'))::bigint), 430))
+       VALUES($1, $2, $3, $4, $5, $6)
        RETURNING id, empire_name AS "empireName", emblem, government, created_at AS "createdAt"`,
-      [req.user.id, empireName, emblem, government],
+      [req.user.id, empireName, emblem, government, worldX, worldY],
     )
     res.status(201).json({ message: 'Đế quốc đã được lưu vào máy chủ PUNNA.', empire: result.rows[0] })
   } catch (error) {
