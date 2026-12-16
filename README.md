@@ -195,3 +195,8 @@ The current world map is still a preview; this release does not claim to impleme
 - Rendered the empire founding dialog through a React portal directly under `document.body`, escaping ancestor stacking contexts and clipping.
 - Raised the dialog above page layers and explicitly restored pointer/focus behavior for inputs and controls.
 - Kept empire creation, flag design state, government selection, authentication, and server/database logic unchanged.
+
+
+## 0.7.7 — Flag validation fix
+- Synchronized server-side flag validation with the six shapes, ten patterns, and 24 heraldic symbols exposed by the flag designer.
+- Kept the existing interaction fix, empire creation flow, authentication, and database schema unchanged.

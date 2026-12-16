@@ -491,10 +491,12 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
       return res.status(400).json({ message: 'Thể chế chính trị không hợp lệ.' })
     }
     if (flagDesign) {
-      const validShapes = ['rectangle', 'swallowtail', 'shield']
-      const validSymbols = ['🦁','🐉','🦅','🏰','👑','⚔️','🛡️','☀️','🌙','⭐','🌳','🔥']
+      // Keep server validation in sync with the flag designer in src/App.tsx.
+      const validShapes = ['rectangle', 'swallowtail', 'shield', 'pennon', 'triangle', 'gonfalon']
+      const validPatterns = ['plain', 'horizontal', 'vertical', 'diagonal', 'cross', 'saltire', 'border', 'quartered', 'chevron', 'roundel']
+      const validSymbols = ['♜','♛','⚜','✠','✥','☼','♞','⚔','♟','❖','✶','❧','۞','❦','♖','⚒','☾','✧','♘','♕','✣','✢','♙','♗']
       const validColor = value => typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
-      if (flagDesign.kind !== 'punna-flag' || !validShapes.includes(flagDesign.shape) || !validSymbols.includes(flagDesign.symbol) || !validColor(flagDesign.primary) || !validColor(flagDesign.secondary) || emblem.length > 500) {
+      if (flagDesign.kind !== 'punna-flag' || !validShapes.includes(flagDesign.shape) || !validPatterns.includes(flagDesign.pattern) || !validSymbols.includes(flagDesign.symbol) || !validColor(flagDesign.primary) || !validColor(flagDesign.secondary) || (flagDesign.symbolColor !== undefined && !validColor(flagDesign.symbolColor)) || emblem.length > 500) {
         return res.status(400).json({ message: 'Thiết kế quốc kỳ không hợp lệ.' })
       }
     } else if (!['🏰', '🦁', '🐉', '🦅', '⚔️', '👑'].includes(emblem)) {

@@ -41,8 +41,8 @@ type WorldEmpire = PlayerEmpire & { x: number; y: number; territoryLevel: number
 type GameState = { empire: (PlayerEmpire & { x:number; y:number; territoryLevel:number; population:number; food:number; wood:number; stone:number; gold:number }) | null; world: WorldEmpire[]; alliance: { id:number; name:string; tag:string; joinCode:string; role:string; members:number } | null; quests: { id:number; key:string; title:string; description:string; food:number; wood:number; stone:number; gold:number; claimed:boolean }[] }
 
 type GameTab = 'dashboard' | 'world' | 'empire' | 'resources' | 'alliance' | 'quests' | 'profile'
-type FlagDesign = { shape: 'rectangle' | 'swallowtail' | 'shield' | 'pennon' | 'triangle' | 'gonfalon'; pattern: 'plain' | 'horizontal' | 'vertical' | 'diagonal' | 'cross' | 'saltire' | 'border' | 'quartered' | 'chevron' | 'roundel'; symbol: string; primary: string; secondary: string }
-const flagSymbols = ['♜','♛','⚜','✠','✥','☼','♞','⚔','♟','❖','✶','♌','♑','♒','♖','⚒','☾','✧','♘','♕','✣','✢','♙','♗']
+type FlagDesign = { shape: 'rectangle' | 'swallowtail' | 'shield' | 'pennon' | 'triangle' | 'gonfalon'; pattern: 'plain' | 'horizontal' | 'vertical' | 'diagonal' | 'cross' | 'saltire' | 'border' | 'quartered' | 'chevron' | 'roundel'; symbol: string; symbolColor: string; primary: string; secondary: string }
+const flagSymbols = ['♜','♛','⚜','✠','✥','☼','♞','⚔','♟','❖','✶','❧','۞','❦','♖','⚒','☾','✧','♘','♕','✣','✢','♙','♗']
 const flagPatterns: { id: FlagDesign['pattern']; vi: string; en: string }[] = [
   {id:'plain',vi:'Một màu',en:'Solid'}, {id:'horizontal',vi:'Sọc ngang',en:'Horizontal'}, {id:'vertical',vi:'Sọc dọc',en:'Vertical'},
   {id:'diagonal',vi:'Chéo',en:'Diagonal'}, {id:'cross',vi:'Chữ thập',en:'Cross'}, {id:'saltire',vi:'Chữ X',en:'Saltire'},
@@ -58,7 +58,7 @@ const governments = [
   { id:'Merchant Republic', vi:'Cộng hòa thương nhân', en:'Merchant Republic', icon:'⚓', image:'⚖', descriptionVi:'Các thương hội, chủ tàu và hội đồng thương nhân tham gia điều hành quốc gia. Thịnh vượng phụ thuộc vào mạng lưới trao đổi và tuyến thương mại.', descriptionEn:'Merchant guilds, shipowners and trade councils help govern the state, whose prosperity relies on commerce.', benefitsVi:['Tăng hiệu quả giao thương','Cải thiện nguồn thu vàng','Mở rộng quan hệ với các thành bang'], benefitsEn:['More efficient trade','Improved gold income','Broader relations with city-states'], privilegeVi:'Đặc quyền Thương hội: nhận lợi thế khi giao thương với quốc gia khác.', privilegeEn:'Guild Privilege: gain an advantage when trading with other realms.', drawbackVi:'Phụ thuộc nhiều hơn vào tuyến thương mại an toàn.', drawbackEn:'Greater dependence on secure trade routes.' },
 ]
 function FlagMark({ value, large = false }: { value: string; large?: boolean }) {
-  let design: FlagDesign = { shape:'rectangle', pattern:'horizontal', symbol:value || '♜', primary:'#8f1d24', secondary:'#d5a62e' }
+  let design: FlagDesign = { shape:'rectangle', pattern:'horizontal', symbol:value || '♜', symbolColor:'#eee7d5', primary:'#8f1d24', secondary:'#d5a62e' }
   try {
     const parsed = JSON.parse(value)
     if (parsed && parsed.kind === 'punna-flag') design = { ...design, ...parsed, pattern:parsed.pattern || 'horizontal' }
@@ -67,7 +67,7 @@ function FlagMark({ value, large = false }: { value: string; large?: boolean }) 
   const pattern = flagPatterns.some(item=>item.id===design.pattern) ? design.pattern : 'horizontal'
   return <span className={`flag-mark ${large?'large':''} shape-${shape}`} style={{ ['--flag-primary' as string]:design.primary, ['--flag-secondary' as string]:design.secondary } as CSSProperties}>
     <span className={`flag-field pattern-${pattern}`} aria-hidden="true" />
-    <span className="flag-symbol">{design.symbol}</span>
+    <span className="flag-symbol" style={{color:design.symbolColor || '#eee7d5'}}>{design.symbol}</span>
   </span>
 }
 
@@ -82,6 +82,7 @@ function WorldScreen({ profile, onLogout }: { profile: PlayerProfile; onLogout: 
   const [flagShape, setFlagShape] = useState<FlagDesign['shape']>('rectangle')
   const [flagPattern, setFlagPattern] = useState<FlagDesign['pattern']>('horizontal')
   const [flagSymbol, setFlagSymbol] = useState('⚜')
+  const [flagSymbolColor, setFlagSymbolColor] = useState('#eee7d5')
   const [flagPrimary, setFlagPrimary] = useState('#8f1d24')
   const [flagSecondary, setFlagSecondary] = useState('#d5a62e')
   const [language, setLanguage] = useState<'VI'|'EN'>('VI')
@@ -127,7 +128,7 @@ function WorldScreen({ profile, onLogout }: { profile: PlayerProfile; onLogout: 
     if (empireName.trim().length < 3) { setNotice('Tên đế quốc cần có ít nhất 3 ký tự.'); return }
     setSavingEmpire(true); setNotice('')
     try {
-      const emblem = JSON.stringify({ kind:'punna-flag', shape:flagShape, pattern:flagPattern, symbol:flagSymbol, primary:flagPrimary, secondary:flagSecondary })
+      const emblem = JSON.stringify({ kind:'punna-flag', shape:flagShape, pattern:flagPattern, symbol:flagSymbol, symbolColor:flagSymbolColor, primary:flagPrimary, secondary:flagSecondary })
       await apiAction('/api/game/empire', { empireName:empireName.trim(), emblem, government })
       await loadState(); setShowSetup(false); setTab('dashboard'); setNotice('Đế quốc đã được thành lập và lưu trên máy chủ chung.')
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Không thể lưu đế quốc.') }
@@ -211,10 +212,11 @@ function WorldScreen({ profile, onLogout }: { profile: PlayerProfile; onLogout: 
       <div className="setup-layout"><div className="setup-column">
         <label>{language==='VI'?'TÊN ĐẾ QUỐC':'EMPIRE NAME'}<input value={empireName} onChange={e=>setEmpireName(e.target.value)} placeholder={language==='VI'?'Ví dụ: Đế quốc PUNNA':'e.g. Empire of PUNNA'} maxLength={32}/></label>
         <div className="setup-section-label">{language==='VI'?'THIẾT KẾ QUỐC KỲ':'DESIGN YOUR FLAG'}</div>
-        <div className="flag-preview-stage"><FlagMark value={JSON.stringify({kind:'punna-flag',shape:flagShape,pattern:flagPattern,symbol:flagSymbol,primary:flagPrimary,secondary:flagSecondary})} large/><span>{language==='VI'?'XEM TRƯỚC QUỐC KỲ':'FLAG PREVIEW'}</span></div>
+        <div className="flag-preview-stage"><FlagMark value={JSON.stringify({kind:'punna-flag',shape:flagShape,pattern:flagPattern,symbol:flagSymbol,symbolColor:flagSymbolColor,primary:flagPrimary,secondary:flagSecondary})} large/><span>{language==='VI'?'XEM TRƯỚC QUỐC KỲ':'FLAG PREVIEW'}</span></div>
         <label>{language==='VI'?'HÌNH DÁNG':'SHAPE'}<div className="flag-shape-options flag-shape-options-rich">{([['rectangle',language==='VI'?'Chữ nhật':'Rectangle'],['swallowtail',language==='VI'?'Đuôi én':'Swallowtail'],['shield',language==='VI'?'Khiên':'Shield'],['pennon',language==='VI'?'Cờ đuôi nhọn':'Pennon'],['triangle',language==='VI'?'Tam giác':'Triangle'],['gonfalon',language==='VI'?'Cờ rủ':'Gonfalon']] as [FlagDesign['shape'],string][]).map(([shape,label])=><button type="button" key={shape} className={flagShape===shape?'selected':''} onClick={()=>setFlagShape(shape)}><span className={`shape-swatch shape-swatch-${shape}`} /><small>{label}</small></button>)}</div></label>
         <label>{language==='VI'?'BỐ CỤC CHIA MÀU':'FLAG PATTERN'}<div className="flag-pattern-options">{flagPatterns.map(item=><button type="button" key={item.id} className={flagPattern===item.id?'selected':''} onClick={()=>setFlagPattern(item.id)}><span className={`pattern-swatch pattern-${item.id}`} /><small>{language==='VI'?item.vi:item.en}</small></button>)}</div></label>
         <label>{language==='VI'?'HUY HIỆU / BIỂU TƯỢNG':'HERALDIC EMBLEM'}<div className="flag-symbol-options">{flagSymbols.map(symbol=><button type="button" key={symbol} className={flagSymbol===symbol?'selected':''} onClick={()=>setFlagSymbol(symbol)}>{symbol}</button>)}</div><small className="flag-editor-note">{language==='VI'?'Ký hiệu kiểu huy hiệu cổ, được in phẳng lên mặt cờ.':'Antique heraldic marks, printed flat onto the banner.'}</small></label>
+        <label>{language==='VI'?'MÀU BIỂU TƯỢNG':'EMBLEM COLOR'}<div className="flag-color-options flag-symbol-color-options">{flagColors.map(color=><button key={color} type="button" aria-label={color} className={flagSymbolColor===color?'selected':''} style={{background:color}} onClick={()=>setFlagSymbolColor(color)} />)}<input aria-label="Custom emblem color" type="color" value={flagSymbolColor} onChange={e=>setFlagSymbolColor(e.target.value)}/></div></label>
         <label>{language==='VI'?'MÀU CHÍNH':'PRIMARY COLOR'}<div className="flag-color-options">{flagColors.map(color=><button key={color} type="button" aria-label={color} className={flagPrimary===color?'selected':''} style={{background:color}} onClick={()=>setFlagPrimary(color)} />)}<input aria-label="Custom primary color" type="color" value={flagPrimary} onChange={e=>setFlagPrimary(e.target.value)}/></div></label>
         <label>{language==='VI'?'MÀU PHỤ':'SECONDARY COLOR'}<div className="flag-color-options">{flagColors.map(color=><button key={color} type="button" aria-label={color} className={flagSecondary===color?'selected':''} style={{background:color}} onClick={()=>setFlagSecondary(color)} />)}<input aria-label="Custom secondary color" type="color" value={flagSecondary} onChange={e=>setFlagSecondary(e.target.value)}/></div></label>
       </div><div className="setup-column government-column"><div className="setup-section-label">{language==='VI'?'CHỌN THỂ CHẾ CHÍNH TRỊ':'CHOOSE A GOVERNMENT'}</div><p className="government-intro">{language==='VI'?'Mỗi thể chế có ưu thế, đặc quyền và hạn chế riêng. Chọn để xem thông tin chi tiết.':'Each government has distinct strengths, privileges and trade-offs. Select one to view its details.'}</p><div className="government-choice-grid">{governments.map(g=><button type="button" key={g.id} className={`government-choice ${government===g.id?'selected':''}`} onClick={()=>{setGovernment(g.id);setSelectedGovernment(g.id)}}><span className="government-choice-icon">{g.icon}</span><span><b>{language==='VI'?g.vi:g.en}</b><small>{g.id}</small></span><i>{government===g.id?'✓':'+'}</i></button>)}</div>
