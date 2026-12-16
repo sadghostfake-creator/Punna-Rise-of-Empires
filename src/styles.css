@@ -160,3 +160,12 @@
 .setup-footer .setup-disclaimer{max-width:440px;margin:0}
 @media(max-width:850px){.setup-card-wide{padding:22px 18px}.setup-layout{grid-template-columns:1fr;gap:10px}.government-choice-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.setup-card-wide{max-height:95vh}}
 @media(max-width:520px){.setup-header-row{gap:8px}.setup-language{font-size:8px;padding:7px}.government-choice-grid{grid-template-columns:1fr}.government-detail{grid-template-columns:75px minmax(0,1fr);gap:9px;padding:9px}.government-detail-art>span{font-size:35px}.flag-symbol-options{grid-template-columns:repeat(6,minmax(0,1fr))}.flag-pattern-options{grid-template-columns:repeat(3,minmax(0,1fr))}.setup-footer{align-items:stretch;flex-direction:column}.setup-footer .gold-action{width:100%;min-width:0}.setup-card-wide{width:100%;padding:18px 13px}.setup-overlay{padding:7px}}
+
+
+/* 0.7.5 interaction safety: keep the founding dialog above game layers. */
+.game-shell{position:relative;isolation:isolate}
+.setup-overlay{position:fixed;inset:0;z-index:99999;pointer-events:auto}
+.setup-overlay .setup-card{position:relative;z-index:1;pointer-events:auto;isolation:isolate}
+.setup-overlay .setup-card *{pointer-events:auto}
+.setup-overlay input,.setup-overlay select,.setup-overlay textarea{cursor:text;pointer-events:auto;user-select:text;-webkit-user-select:text}
+.setup-overlay button{pointer-events:auto;user-select:none}
