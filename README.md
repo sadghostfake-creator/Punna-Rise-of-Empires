@@ -200,3 +200,13 @@ The current world map is still a preview; this release does not claim to impleme
 ## 0.7.7 — Flag validation fix
 - Synchronized server-side flag validation with the six shapes, ten patterns, and 24 heraldic symbols exposed by the flag designer.
 - Kept the existing interaction fix, empire creation flow, authentication, and database schema unchanged.
+
+
+## Version 0.8.0 — Living Empire & Construction
+
+- Adds persistent empire buildings and construction jobs in PostgreSQL without resetting existing user, empire, resource, or alliance data.
+- Adds a single active construction queue per empire; resource costs are deducted when a job starts and completion is resolved against server time, including while the player is offline.
+- Construction durations and resource costs scale with target building level. Forge level 1 takes two real-world hours.
+- Adds an accelerated world clock (4 in-game hours per real-world hour).
+- Reworks the shared world map with antique cartography styling and adds a detailed local territory scene with animated settlement details.
+- Existing authentication, flag design, resources, alliances, quests, and territory upgrades are retained.

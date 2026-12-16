@@ -119,6 +119,28 @@ async function migrate() {
     ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS stone BIGINT NOT NULL DEFAULT 700;
     ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS gold BIGINT NOT NULL DEFAULT 450;
     ALTER TABLE punna_empires ADD COLUMN IF NOT EXISTS last_resource_tick TIMESTAMPTZ NOT NULL DEFAULT NOW();
+    CREATE TABLE IF NOT EXISTS punna_buildings (
+      id BIGSERIAL PRIMARY KEY,
+      empire_id BIGINT NOT NULL REFERENCES punna_empires(id) ON DELETE CASCADE,
+      building_key VARCHAR(32) NOT NULL,
+      level INTEGER NOT NULL DEFAULT 1 CHECK(level >= 1),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(empire_id, building_key)
+    );
+    CREATE TABLE IF NOT EXISTS punna_constructions (
+      id BIGSERIAL PRIMARY KEY,
+      empire_id BIGINT NOT NULL REFERENCES punna_empires(id) ON DELETE CASCADE,
+      building_key VARCHAR(32) NOT NULL,
+      target_level INTEGER NOT NULL,
+      food_cost BIGINT NOT NULL,
+      wood_cost BIGINT NOT NULL,
+      stone_cost BIGINT NOT NULL,
+      gold_cost BIGINT NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      completes_at TIMESTAMPTZ NOT NULL,
+      completed_at TIMESTAMPTZ
+    );
+    CREATE INDEX IF NOT EXISTS punna_constructions_active_idx ON punna_constructions(empire_id, completes_at) WHERE completed_at IS NULL;
     UPDATE punna_empires SET world_x = 120 + MOD(ABS(HASHTEXT(user_id::text)::bigint), 820), world_y = 100 + MOD(ABS(HASHTEXT((user_id::text || ':y'))::bigint), 430) WHERE world_x = 500 AND world_y = 320;
     CREATE TABLE IF NOT EXISTS punna_alliances (
       id BIGSERIAL PRIMARY KEY,
@@ -494,9 +516,9 @@ app.post('/api/game/empire', authLimiter, requireSession, async (req, res, next)
       // Keep server validation in sync with the flag designer in src/App.tsx.
       const validShapes = ['rectangle', 'swallowtail', 'shield', 'pennon', 'triangle', 'gonfalon']
       const validPatterns = ['plain', 'horizontal', 'vertical', 'diagonal', 'cross', 'saltire', 'border', 'quartered', 'chevron', 'roundel']
-      const validSymbols = ['♜','♛','⚜','✠','✥','☼','♞','⚔','♟','❖','✶','❧','۞','❦','♖','⚒','☾','✧','♘','♕','✣','✢','♙','♗']
+      const validSymbols = ['♜','♛','⚜','✠','✥','☼','♞','⚔','♟','❖','✶','♌','♑','♒','♖','⚒','☾','✧','♘','♕','✣','✢','♙','♗']
       const validColor = value => typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
-      if (flagDesign.kind !== 'punna-flag' || !validShapes.includes(flagDesign.shape) || !validPatterns.includes(flagDesign.pattern) || !validSymbols.includes(flagDesign.symbol) || !validColor(flagDesign.primary) || !validColor(flagDesign.secondary) || (flagDesign.symbolColor !== undefined && !validColor(flagDesign.symbolColor)) || emblem.length > 500) {
+      if (flagDesign.kind !== 'punna-flag' || !validShapes.includes(flagDesign.shape) || !validPatterns.includes(flagDesign.pattern) || !validSymbols.includes(flagDesign.symbol) || !validColor(flagDesign.primary) || !validColor(flagDesign.secondary) || emblem.length > 500) {
         return res.status(400).json({ message: 'Thiết kế quốc kỳ không hợp lệ.' })
       }
     } else if (!['🏰', '🦁', '🐉', '🦅', '⚔️', '👑'].includes(emblem)) {
@@ -551,25 +573,95 @@ async function ensureDailyQuests(userId) {
   }
 }
 
+
+const BUILDING_CATALOG = {
+  keep: { name: 'Đại sảnh', description: 'Trung tâm điều hành và biểu tượng quyền lực của đế quốc.', icon: '🏰', base: { food: 120, wood: 180, stone: 120, gold: 45 }, baseSeconds: 60 * 60 },
+  farm: { name: 'Nông trại', description: 'Canh tác và cung cấp lương thực cho dân cư.', icon: '🌾', base: { food: 80, wood: 140, stone: 35, gold: 20 }, baseSeconds: 35 * 60 },
+  lumber: { name: 'Trại đốn gỗ', description: 'Khai thác gỗ từ những khu rừng quanh lãnh thổ.', icon: '🪵', base: { food: 70, wood: 90, stone: 25, gold: 15 }, baseSeconds: 40 * 60 },
+  quarry: { name: 'Mỏ đá', description: 'Khai thác đá để xây dựng công trình kiên cố.', icon: '⛏️', base: { food: 90, wood: 110, stone: 40, gold: 20 }, baseSeconds: 50 * 60 },
+  forge: { name: 'Lò rèn', description: 'Rèn công cụ và trang bị cho người dân, thợ thủ công.', icon: '⚒️', base: { food: 120, wood: 180, stone: 130, gold: 75 }, baseSeconds: 2 * 60 * 60 },
+  barracks: { name: 'Doanh trại', description: 'Nơi tập hợp và huấn luyện lực lượng bảo vệ.', icon: '⚔️', base: { food: 180, wood: 220, stone: 180, gold: 90 }, baseSeconds: 3 * 60 * 60 },
+  walls: { name: 'Tường thành', description: 'Gia cố ranh giới và bảo vệ khu định cư.', icon: '🧱', base: { food: 100, wood: 200, stone: 300, gold: 80 }, baseSeconds: 4 * 60 * 60 },
+}
+
+async function ensureStarterBuildings(empireId) {
+  const starter = ['keep', 'farm', 'lumber']
+  for (const key of starter) await pool.query(
+    `INSERT INTO punna_buildings(empire_id, building_key, level) VALUES($1,$2,1) ON CONFLICT(empire_id, building_key) DO NOTHING`, [empireId, key])
+}
+
+async function completeDueConstructions(empireId) {
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const due = await client.query(`SELECT * FROM punna_constructions WHERE empire_id=$1 AND completed_at IS NULL AND completes_at <= NOW() FOR UPDATE`, [empireId])
+    for (const job of due.rows) {
+      await client.query(`INSERT INTO punna_buildings(empire_id, building_key, level) VALUES($1,$2,$3)
+        ON CONFLICT(empire_id, building_key) DO UPDATE SET level=EXCLUDED.level, updated_at=NOW()`, [empireId, job.building_key, job.target_level])
+      await client.query('UPDATE punna_constructions SET completed_at=NOW() WHERE id=$1', [job.id])
+    }
+    await client.query('COMMIT')
+  } catch (error) { await client.query('ROLLBACK'); throw error }
+  finally { client.release() }
+}
+
 app.get('/api/game/state', requireSession, async (req, res, next) => {
   try {
     await refreshResources(req.user.id)
     await ensureDailyQuests(req.user.id)
+    const owned = await pool.query('SELECT id, created_at FROM punna_empires WHERE user_id=$1', [req.user.id])
+    if (owned.rowCount) { await ensureStarterBuildings(owned.rows[0].id); await completeDueConstructions(owned.rows[0].id) }
     const e = await pool.query(`SELECT id, empire_name AS "empireName", emblem, government,
       created_at AS "createdAt", world_x AS x, world_y AS y, territory_level AS "territoryLevel",
       population, food, wood, stone, gold FROM punna_empires WHERE user_id=$1`, [req.user.id])
     const world = await pool.query(`SELECT e.id, e.empire_name AS "empireName", e.emblem,
       e.world_x AS x, e.world_y AS y, e.territory_level AS "territoryLevel", u.display_name AS "ruler"
       FROM punna_empires e JOIN punna_users u ON u.id=e.user_id ORDER BY e.created_at ASC LIMIT 250`)
+    const buildings = e.rowCount ? await pool.query(`SELECT building_key AS key, level FROM punna_buildings WHERE empire_id=$1 ORDER BY id`, [e.rows[0].id]) : { rows: [] }
+    const construction = e.rowCount ? await pool.query(`SELECT id, building_key AS key, target_level AS "targetLevel", started_at AS "startedAt", completes_at AS "completesAt", EXTRACT(EPOCH FROM (completes_at-NOW()))::int AS "secondsRemaining" FROM punna_constructions WHERE empire_id=$1 AND completed_at IS NULL ORDER BY started_at LIMIT 1`, [e.rows[0].id]) : { rows: [] }
+    const serverNow = Date.now()
+    const worldTime = e.rowCount ? new Date(new Date(e.rows[0].createdAt).getTime() + (serverNow - new Date(e.rows[0].createdAt).getTime()) * 4).toISOString() : new Date(serverNow).toISOString()
     const alliance = await pool.query(`SELECT a.id, a.name, a.tag, a.join_code AS "joinCode", m.role,
       (SELECT COUNT(*)::int FROM punna_alliance_members x WHERE x.alliance_id=a.id) AS members
       FROM punna_alliance_members m JOIN punna_alliances a ON a.id=m.alliance_id WHERE m.user_id=$1`, [req.user.id])
     const quests = await pool.query(`SELECT id, quest_key AS "key", title, description,
       reward_food AS "food", reward_wood AS "wood", reward_stone AS "stone", reward_gold AS "gold", claimed
       FROM punna_quests WHERE user_id=$1 AND quest_date=CURRENT_DATE ORDER BY id`, [req.user.id])
-    res.json({ empire: e.rows[0] || null, world: world.rows, alliance: alliance.rows[0] || null, quests: quests.rows,
-      economy: { foodRate: 80, woodRate: 55, stoneRate: 40, goldRate: 18 } })
+    res.json({ empire: e.rows[0] || null, world: world.rows, alliance: alliance.rows[0] || null, quests: quests.rows, buildings: buildings.rows, construction: construction.rows[0] || null, serverNow: new Date(serverNow).toISOString(), worldTime, economy: { foodRate: 80, woodRate: 55, stoneRate: 40, goldRate: 18 } })
   } catch (error) { next(error) }
+})
+
+
+app.post('/api/game/buildings/start', authLimiter, requireSession, async (req, res, next) => {
+  const key = String(req.body?.buildingKey || '')
+  const definition = BUILDING_CATALOG[key]
+  if (!definition) return res.status(400).json({ message: 'Công trình không hợp lệ.' })
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const owned = await client.query('SELECT * FROM punna_empires WHERE user_id=$1 FOR UPDATE', [req.user.id])
+    if (!owned.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ message: 'Chưa thành lập đế quốc.' }) }
+    const e = owned.rows[0]
+    const active = await client.query('SELECT id FROM punna_constructions WHERE empire_id=$1 AND completed_at IS NULL AND completes_at>NOW() LIMIT 1 FOR UPDATE', [e.id])
+    if (active.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ message: 'Đang có một công trình trong hàng đợi. Hãy chờ hoàn thành trước.' }) }
+    const current = await client.query('SELECT level FROM punna_buildings WHERE empire_id=$1 AND building_key=$2 FOR UPDATE', [e.id, key])
+    const level = current.rowCount ? Number(current.rows[0].level) : 0
+    const targetLevel = level + 1
+    const multiplier = Math.pow(targetLevel, 1.65)
+    const cost = Object.fromEntries(Object.entries(definition.base).map(([resource, amount]) => [resource, Math.ceil(amount * multiplier)]))
+    for (const resource of ['food','wood','stone','gold']) if (Number(e[resource]) < cost[resource]) {
+      await client.query('ROLLBACK'); return res.status(400).json({ message: `Không đủ ${({food:'lương thực',wood:'gỗ',stone:'đá',gold:'vàng'})[resource]} để thực hiện.` })
+    }
+    const durationSeconds = Math.ceil(definition.baseSeconds * Math.pow(targetLevel, 1.72))
+    const job = await client.query(`INSERT INTO punna_constructions(empire_id,building_key,target_level,food_cost,wood_cost,stone_cost,gold_cost,started_at,completes_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,NOW(),NOW()+($8 * INTERVAL '1 second'))
+      RETURNING id, building_key AS key, target_level AS "targetLevel", started_at AS "startedAt", completes_at AS "completesAt"`,
+      [e.id,key,targetLevel,cost.food,cost.wood,cost.stone,cost.gold,durationSeconds])
+    await client.query(`UPDATE punna_empires SET food=food-$2,wood=wood-$3,stone=stone-$4,gold=gold-$5 WHERE id=$1`, [e.id,cost.food,cost.wood,cost.stone,cost.gold])
+    await client.query('COMMIT')
+    res.status(201).json({ message: `${definition.name} cấp ${targetLevel} đã bắt đầu xây dựng.`, construction: job.rows[0], cost, durationSeconds })
+  } catch (error) { await client.query('ROLLBACK'); next(error) }
+  finally { client.release() }
 })
 
 app.post('/api/game/empire/upgrade', authLimiter, requireSession, async (req, res, next) => {
