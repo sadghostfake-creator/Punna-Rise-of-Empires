@@ -190,3 +190,8 @@ The app does not include a bundled database or SMS service. Before real users ca
 
 The current world map is still a preview; this release does not claim to implement shared multiplayer territories, real-time map synchronization, or the three-day spawn shield.
 \n\n## Version 0.7.5 — Stable restoration\n- Restored the pre-0.7.2 application foundation (0.7.1).\n- Reapplied the agreed expanded heraldic flag designer from 0.7.2.\n- Kept Firebase authentication and PostgreSQL persistence configuration.\n- Computes deterministic world coordinates in JavaScript to avoid PostgreSQL bind-parameter type inference conflicts.\n- Adds interaction-layer safety rules for the empire setup dialog.\n
+
+## 0.7.6 — Founder dialog interaction fix
+- Rendered the empire founding dialog through a React portal directly under `document.body`, escaping ancestor stacking contexts and clipping.
+- Raised the dialog above page layers and explicitly restored pointer/focus behavior for inputs and controls.
+- Kept empire creation, flag design state, government selection, authentication, and server/database logic unchanged.

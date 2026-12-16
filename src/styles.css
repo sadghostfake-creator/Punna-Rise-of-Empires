@@ -169,3 +169,13 @@
 .setup-overlay .setup-card *{pointer-events:auto}
 .setup-overlay input,.setup-overlay select,.setup-overlay textarea{cursor:text;pointer-events:auto;user-select:text;-webkit-user-select:text}
 .setup-overlay button{pointer-events:auto;user-select:none}
+
+
+/* 0.7.6: render the empire founder dialog at document level to escape
+   ancestor stacking contexts and guarantee pointer/focus interaction. */
+.setup-overlay{position:fixed!important;inset:0!important;z-index:2147483647!important;display:grid!important;place-items:center;pointer-events:auto!important;isolation:isolate;background:#050807d9;backdrop-filter:blur(9px)}
+.setup-overlay,.setup-overlay *{box-sizing:border-box}
+.setup-overlay .setup-card{position:relative!important;z-index:1!important;pointer-events:auto!important;isolation:isolate;touch-action:pan-y}
+.setup-overlay .setup-card input,.setup-overlay .setup-card select,.setup-overlay .setup-card textarea{position:relative;z-index:2;pointer-events:auto!important;cursor:text!important;user-select:text!important;-webkit-user-select:text!important}
+.setup-overlay .setup-card button{position:relative;z-index:2;pointer-events:auto!important;cursor:pointer!important;user-select:none!important}
+.setup-overlay .setup-card label,.setup-overlay .setup-card .flag-preview-stage,.setup-overlay .setup-card .government-detail{pointer-events:auto!important}
